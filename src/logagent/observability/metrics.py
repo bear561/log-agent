@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from prometheus_client import Counter, Histogram, make_asgi_app
+
+HTTP_REQUESTS = Counter(
+    "logagent_http_requests_total",
+    "HTTP requests handled by the API",
+    ["method", "path", "status"],
+)
+HTTP_LATENCY = Histogram(
+    "logagent_http_request_duration_seconds",
+    "HTTP request latency",
+    ["method", "path"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+LOG_SOURCE_QUERIES = Counter(
+    "logagent_log_source_queries_total",
+    "Queries issued to log sources",
+    ["source", "operation", "status"],
+)
+ANALYSIS_RUNS = Counter(
+    "logagent_analysis_runs_total",
+    "Agent analysis runs",
+    ["kind", "status"],
+)
+BUDGET_EXCEEDED = Counter(
+    "logagent_budget_exceeded_total",
+    "Analysis runs that hit a budget limit",
+    ["tenant_id"],
+)
+
+
+def prometheus_asgi_app():
+    return make_asgi_app()
+
+
+__all__ = [
+    "ANALYSIS_RUNS",
+    "BUDGET_EXCEEDED",
+    "HTTP_LATENCY",
+    "HTTP_REQUESTS",
+    "LOG_SOURCE_QUERIES",
+    "prometheus_asgi_app",
+]

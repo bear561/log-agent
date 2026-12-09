@@ -1,0 +1,237 @@
+# log-agent
+
+生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
+
+> 当前阶段：P0 基础设施已完成，下一步进入 P1 LangGraph 编排。完整设计见 [plan.md](plan.md)。
+
+## 解决的问题
+
+线上告警发生后，排查通常要跨多个系统：日志平台查错误、代码仓库找堆栈对应位置、发布系统看最近变更、翻历史事故记录。这个项目把这些动作收敛成一条自动化的取证与推理流程：
+
+| 场景 | 说明 |
+|---|---|
+| 告警根因分析 | 告警进入后自动搜集日志、错误聚类、代码位置、最近发布，生成带证据引用的根因假设与处置建议 |
+| 对话式日志排查 | 用自然语言提问，Agent 自主规划时间窗、服务范围与查询组合，答案附带引用 |
+| 错误聚类与降噪 | 日志模板挖掘、错误指纹、新增错误识别、重复告警合并 |
+| 日报巡检与变更关联 | 错误趋势日报，与发布/变更窗口对齐，标注疑似回归 |
+
+核心设计原则：
+
+- **证据优先**：每条结论必须能追溯到日志事件、`repo@commit:path:line` 或变更记录。
+- **版本对齐**：代码分析针对实际部署的 commit，而不是仓库 HEAD；拿不到部署版本时显式降级。
+- **只读安全**：所有查询工具只读，日志与代码内容一律视为不可信数据，防止提示注入。
+- **适配器可插拔**：日志源、代码托管、变更来源都通过统一接口接入，不绑定单一平台。
+
+## 架构
+
+```
+入口层  REST/SSE · CLI · IM/Web（后续）
+          │
+API 层  FastAPI（无状态，鉴权/租户/限流）
+          │
+执行层  Redis 队列 → Arq Worker → LangGraph（检查点、并行取证、人工中断）
+          │
+领域层  告警归一/去重 · 事故生命周期 · 证据服务 · 报告 · 通知
+          │
+适配层  LogSource（ES/Loki/ClickHouse/SLS/File）
+        RepoConnector（GitHub/GitLab/通用 Git）
+        ChangeSource（CI/CD/K8s/Webhook）
+          │
+存储    PostgreSQL（元数据/检查点/代码索引）· Redis · MinIO/S3
+```
+
+更详细的组件拓扑、图编排与代码感知根因设计见 [plan.md](plan.md)。
+
+## 快速开始
+
+### 前置条件
+
+- Python 3.11（由 uv 自动管理，无需手动安装）
+- [uv](https://docs.astral.sh/uv/)（Python 包与虚拟环境管理器）
+- Docker Desktop / Docker Engine
+- Git
+
+安装 uv（若尚未安装）：
+
+```powershell
+# Windows PowerShell
+powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+```bash
+# macOS / Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### 启动步骤
+
+```bash
+# 1. 启动本地依赖（Postgres / Redis / MinIO）
+docker compose up -d --wait
+
+# 2. 创建 .venv 并安装依赖
+uv sync
+
+# 3. 准备环境变量（可选，默认值可直接用于本地开发）
+cp .env.example .env            # Windows PowerShell: Copy-Item .env.example .env
+
+# 4. 初始化数据库
+uv run alembic upgrade head
+
+# 5. 启动 API
+uv run logagent serve --reload
+```
+
+打开 <http://localhost:8000/docs> 查看 OpenAPI 文档。
+
+健康检查：
+
+```bash
+curl http://localhost:8000/healthz   # 存活
+curl http://localhost:8000/readyz    # 就绪（含数据库检查）
+curl http://localhost:8000/metrics   # Prometheus 指标
+```
+
+### uv 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `uv sync` | 按 `pyproject.toml` 创建/更新 `.venv` 并安装依赖 |
+| `uv run <cmd>` | 在项目虚拟环境中执行命令，无需手动 activate |
+| `uv add <pkg>` | 添加依赖并更新 `uv.lock` |
+| `uv lock` | 仅重新解析并更新锁文件 |
+| `uv python pin 3.11` | 固定项目 Python 版本（已写入 `.python-version`） |
+
+> 依赖统一写入 `pyproject.toml`，不要手动 `pip install`；提交时一并提交 `uv.lock` 以保证环境可复现。
+
+## 配置
+
+所有配置使用 `LOGAGENT_` 前缀，可通过环境变量或 `.env` 提供。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `LOGAGENT_ENVIRONMENT` | `dev` | `dev` / `test` / `staging` / `prod` |
+| `LOGAGENT_LOG_LEVEL` | `INFO` | 日志级别 |
+| `LOGAGENT_API_HOST` / `LOGAGENT_API_PORT` | `0.0.0.0` / `8000` | API 监听地址 |
+| `LOGAGENT_API_TOKEN` | 空 | 配置后 `/v1/*` 要求 `Authorization: Bearer <token>` |
+| `LOGAGENT_DATABASE_URL` | `postgresql+psycopg://logagent:logagent@localhost:5432/logagent` | 数据库连接串 |
+| `LOGAGENT_REDIS_URL` | `redis://localhost:6379/0` | Redis 连接串（P1 起使用） |
+| `LOGAGENT_FILE_SOURCE_PATH` | 空 | 本地 JSONL/文本日志文件路径，配置后启用 file 源 |
+| `LOGAGENT_FAKE_SOURCE_ENABLED` | `true` | 启用内置演示日志源 |
+| `LOGAGENT_OTEL_ENABLED` | `false` | 是否启用 OpenTelemetry OTLP 上报 |
+| `LOGAGENT_OTEL_ENDPOINT` | `http://localhost:4317` | OTLP Collector 地址 |
+
+## 使用
+
+### CLI
+
+```bash
+# 内置演示日志源
+uv run logagent search --source fake --since 2h --level error --limit 5
+
+# 查询本地 JSONL 或文本日志（按需指定字段）
+uv run logagent search --source file --path ./data/app.jsonl \
+  --since 1h --service payment-api --keyword timeout
+
+# 查看已配置的日志源及能力
+uv run logagent sources
+```
+
+`--since` / `--until` 支持 `now`、`30m`、`2h`、`1d` 和 ISO8601；`--service`、`--level`、`--keyword` 可重复传入。
+
+### HTTP API
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/healthz` | GET | 存活探针 |
+| `/readyz` | GET | 就绪探针（检查数据库） |
+| `/metrics` | GET | Prometheus 指标 |
+| `/v1/sources` | GET | 列出日志源、能力声明与健康状态 |
+
+租户通过 `X-Tenant-Id` 请求头传递，未提供时使用 `LOGAGENT_DEFAULT_TENANT`（默认 `default`）。
+
+## 项目结构
+
+```
+log-agent/
+├── src/logagent/
+│   ├── api/               FastAPI 应用、路由、依赖
+│   ├── models/            统一日志/告警/证据/报告模型
+│   ├── sources/           LogSource 协议与适配器（fake/file）
+│   ├── storage/           SQLAlchemy 模型与数据库访问
+│   ├── observability/     structlog、Prometheus、OpenTelemetry
+│   ├── utils/             时间解析等通用工具
+│   ├── config.py          配置（pydantic-settings）
+│   └── cli.py             命令行入口
+├── tests/
+│   ├── unit/              单元测试
+│   └── contract/          日志源契约测试
+├── migrations/            Alembic 迁移
+├── plan.md                架构与实施规划
+├── pyproject.toml
+└── docker-compose.yml
+```
+
+## 开发指南
+
+### 测试与检查
+
+```bash
+uv run pytest                 # 全部测试
+uv run pytest tests/contract  # 只跑日志源契约测试
+uv run ruff check .           # 静态检查
+uv run mypy src               # 类型检查
+```
+
+提交前请确保以上三项全部通过。
+
+### 数据库迁移
+
+```bash
+# 修改 storage/models.py 后生成迁移
+uv run alembic revision --autogenerate -m "描述"
+
+# 检查生成的迁移文件后再应用
+uv run alembic upgrade head
+```
+
+生产环境禁止手工改表，所有结构变更必须走 Alembic。
+
+### 接入新的日志源
+
+1. 在 `src/logagent/sources/` 下实现 `LogSource` 协议，声明 `capabilities()`。
+2. 将内部 `LogQuery` 翻译为该后端的原生查询，禁止接受原始查询透传。
+3. 注册到 `SourceRegistry`，并在 `tests/contract/` 中复用契约测试。
+4. 确保只读凭据，并遵守时间窗、limit、超时限制。
+
+## 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| `docker compose` 报无法连接 Docker API | 启动 Docker Desktop，等待守护进程就绪后重试 |
+| 镜像拉取超时/限流 | 配置可用的 registry mirror；或从可用源拉取后重命名，例如 `docker pull docker.1ms.run/library/postgres:16` 后 `docker tag docker.1ms.run/library/postgres:16 postgres:16` |
+| 5432 / 6379 端口被占用 | 停止本机已有 Postgres/Redis，或修改 `docker-compose.yml` 端口映射与 `LOGAGENT_DATABASE_URL` |
+| `alembic upgrade` 连接失败 | 确认容器健康（`docker compose ps`），并核对 `LOGAGENT_DATABASE_URL` |
+| `/readyz` 返回 503 | 数据库不可用，检查 Postgres 容器与连接串 |
+| 重置本地数据（**会删除数据**） | `docker compose down -v` 后重新执行迁移 |
+
+## 路线图
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| P0 | 工程基座、统一模型、Fake/File 日志源、API/CLI、迁移、可观测性 | ✅ 完成 |
+| P1 | LangGraph 编排、检查点、Arq Worker、SSE、预算守卫、日志工具 | 下一步 |
+| P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | 计划中 |
+| P3 | 服务目录、代码索引（tree-sitter + pgvector）、堆栈解析、代码工具 | 计划中 |
+| P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 计划中 |
+| P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 计划中 |
+| P6 | K8s 部署、备份恢复、灰度与值班手册 | 计划中 |
+| P7 | Web 控制台、IM 机器人、更多日志源与语言 | 计划中 |
+
+## 设计约定
+
+- 不以日志文本猜根因：结论必须引用证据，证据必须可回溯。
+- 代码分析以部署 commit 为准，版本不明时不得给出高置信度代码结论。
+- 日志、代码注释、Webhook 注解均为不可信输入，禁止其改变 Agent 指令与工具权限。
+- 不执行仓库代码、不提供任意 shell、不做自动修复与自动回滚。
+- 提示词与代码同版本管理，变更需通过评测回归。
