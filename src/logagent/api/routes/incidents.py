@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/api/routes/incidents.py
+@Time    : 2026-12-13
+@Author  : Xiong Jie
+@Desc    : 事故 API：列表、详情、确认、关闭与重开
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from sqlalchemy.orm import Session
+
+from logagent.api.deps import require_api_token, tenant_id
+from logagent.api.queue import enqueue_job
+from logagent.config import get_settings
+from logagent.incidents.lifecycle import InvalidTransition, transition_incident
+from logagent.models.alert import IncidentStatus
+from logagent.notifications.service import NotificationService
+from logagent.observability.audit import record_audit
+from logagent.storage.db import get_db
+from logagent.storage.models import Incident, IncidentEvidence
+from logagent.utils.time import parse_time, utcnow
+
+logger = structlog.get_logger(__name__)
+
+router = APIRouter(
+    prefix="/v1/incidents",
+    tags=["incidents"],
+    dependencies=[Depends(require_api_token)],
+)
+
+
+async def actor_name(x_actor: str | None = Header(default=None)) -> str:
+    return x_actor or "api"
+
+
+def _get_incident(
+    db: Session, incident_id: str, tenant: str
+) -> Incident:
+    incident = (
+        db.query(Incident)
+        .filter(Incident.id == incident_id, Incident.tenant_id == tenant)
+        .first()
+    )
+    if incident is None:
+        raise HTTPException(status_code=404, detail="incident not found")
+    return incident
+
+
+def _serialize(incident: Incident) -> dict[str, Any]:
+    return {
+        "id": incident.id,
+        "tenant_id": incident.tenant_id,
+        "fingerprint": incident.fingerprint,
+        "service": incident.service,
+        "title": incident.title,
+        "status": incident.status,
+        "severity": incident.severity,
+        "window_start": incident.window_start,
+        "window_end": incident.window_end,
+        "occurrence_count": incident.occurrence_count,
+        "storm_count": incident.storm_count,
+        "alert_name": incident.alert_name,
+        "source": incident.source,
+        "labels": incident.labels,
+        "annotations": incident.annotations,
+        "last_seen_at": incident.last_seen_at,
+        "acknowledged_at": incident.acknowledged_at,
+        "closed_at": incident.closed_at,
+        "created_at": incident.created_at,
+        "updated_at": incident.updated_at,
+    }
+
+
+def _evidence(
+    db: Session, incident_id: str, tenant: str
+) -> list[dict[str, Any]]:
+    rows = (
+        db.query(IncidentEvidence)
+        .filter(
+            IncidentEvidence.incident_id == incident_id,
+            IncidentEvidence.tenant_id == tenant,
+        )
+        .all()
+    )
+    return [
+        {
+            "id": row.id,
+            "kind": row.kind,
+            "source": row.source,
+            "locator": row.locator,
+            "excerpt": row.excerpt,
+            "score": row.score,
+        }
+        for row in rows
+    ]
+
+
+@router.get("")
+def list_incidents(
+    status: str | None = None,
+    service: str | None = None,
+    since: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    tenant: str = Depends(tenant_id),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    query = db.query(Incident).filter(Incident.tenant_id == tenant)
+    if status:
+        query = query.filter(Incident.status == status)
+    if service:
+        query = query.filter(Incident.service == service)
+    if since:
+        try:
+            query = query.filter(Incident.last_seen_at >= parse_time(since))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rows = (
+        query.order_by(Incident.last_seen_at.desc()).limit(limit).all()
+    )
+    return {"incidents": [_serialize(row) for row in rows]}
+
+
+@router.get("/{incident_id}")
+def get_incident(
+    incident_id: str,
+    tenant: str = Depends(tenant_id),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    incident = _get_incident(db, incident_id, tenant)
+    data = _serialize(incident)
+    data["report"] = incident.report
+    data["evidence"] = _evidence(db, incident.id, tenant)
+    return data
+
+
+async def _apply_transition(
+    db: Session,
+    *,
+    incident_id: str,
+    target: IncidentStatus,
+    tenant: str,
+    actor: str,
+    ip: str | None,
+) -> dict[str, Any]:
+    incident = _get_incident(db, incident_id, tenant)
+    try:
+        previous = transition_incident(incident, target, now=utcnow())
+    except InvalidTransition as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    record_audit(
+        db,
+        tenant_id=tenant,
+        actor=actor,
+        action="incident.status_changed",
+        resource_type="incident",
+        resource_id=incident.id,
+        detail={"from": previous.value, "to": target.value},
+        ip=ip,
+    )
+    delivery_ids = NotificationService(
+        get_settings().notification_channels
+    ).create_for_incident(
+        db,
+        incident,
+        event="status_changed",
+        text=f"事故状态变更：{previous.value} → {target.value}",
+    )
+    db.commit()
+
+    for delivery_id in delivery_ids:
+        try:
+            await enqueue_job(
+                "deliver_notification",
+                delivery_id,
+                job_id=f"notify:{delivery_id}",
+            )
+        except Exception:
+            logger.warning(
+                "notification.enqueue_failed", delivery_id=delivery_id
+            )
+
+    return _serialize(incident)
+
+
+@router.post("/{incident_id}/ack")
+async def acknowledge_incident(
+    incident_id: str,
+    request: Request,
+    tenant: str = Depends(tenant_id),
+    actor: str = Depends(actor_name),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return await _apply_transition(
+        db,
+        incident_id=incident_id,
+        target=IncidentStatus.ACKNOWLEDGED,
+        tenant=tenant,
+        actor=actor,
+        ip=request.client.host if request.client else None,
+    )
+
+
+@router.post("/{incident_id}/close")
+async def close_incident(
+    incident_id: str,
+    request: Request,
+    tenant: str = Depends(tenant_id),
+    actor: str = Depends(actor_name),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return await _apply_transition(
+        db,
+        incident_id=incident_id,
+        target=IncidentStatus.CLOSED,
+        tenant=tenant,
+        actor=actor,
+        ip=request.client.host if request.client else None,
+    )
+
+
+@router.post("/{incident_id}/reopen")
+async def reopen_incident(
+    incident_id: str,
+    request: Request,
+    tenant: str = Depends(tenant_id),
+    actor: str = Depends(actor_name),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return await _apply_transition(
+        db,
+        incident_id=incident_id,
+        target=IncidentStatus.OPEN,
+        tenant=tenant,
+        actor=actor,
+        ip=request.client.host if request.client else None,
+    )
+
+
+__all__ = ["router"]
