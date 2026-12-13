@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施、P1 LangGraph 编排核心已完成，下一步进入 P2 告警闭环。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环已完成，下一步进入 P3 代码情报。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -136,6 +136,18 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_AGENT_MAX_WALL_SECONDS` | `300` | 单次运行墙钟预算 |
 | `LOGAGENT_ANALYST_MAX_STEPS` | `8` | 取证分析员 ReAct 步数上限 |
 | `LOGAGENT_CHECKPOINTER` | `postgres` | 图检查点存储；`memory` 用于无 Postgres 的本地演示 |
+| `LOGAGENT_WEBHOOK_SECRET` | 空 | 入站 Webhook HMAC 密钥；生产必填，开发留空会跳过签名并记审计 |
+| `LOGAGENT_WEBHOOK_SIGNATURE_TOLERANCE_SECONDS` | `300` | 签名时间戳允许偏差 |
+| `LOGAGENT_WEBHOOK_MAX_BODY_BYTES` | `1048576` | Webhook 请求体上限（1 MiB） |
+| `LOGAGENT_ALERT_DEDUPE_WINDOW_MINUTES` | `30` | 同指纹去重窗口 |
+| `LOGAGENT_ALERT_STORM_THRESHOLD` | `20` | 窗口内告警数超过该值进入风暴抑制 |
+| `LOGAGENT_ALERT_MAX_PER_PAYLOAD` | `100` | 单个 Webhook 最多告警条数 |
+| `LOGAGENT_ALERT_RATE_LIMIT_PER_MINUTE` / `..._BURST` | `600` / `100` | 租户级令牌桶补充速率与突发容量 |
+| `LOGAGENT_NOTIFICATION_CHANNELS` | `["log"]` | 通知渠道 JSON 列表：`log` / `webhook` |
+| `LOGAGENT_NOTIFY_WEBHOOK_URL` | 空 | 出站通知 Webhook 地址 |
+| `LOGAGENT_NOTIFY_WEBHOOK_SECRET` | 空 | 出站通知 HMAC 密钥 |
+| `LOGAGENT_NOTIFICATION_TIMEOUT_SECONDS` | `10` | 单次通知超时 |
+| `LOGAGENT_NOTIFICATION_MAX_ATTEMPTS` | `5` | 通知最大尝试次数，超过进入死信 |
 
 ## 使用
 
@@ -187,6 +199,62 @@ curl http://localhost:8000/v1/chat/<run_id>
 事件写入 Redis Stream（可回放 + 实时尾随）；Worker 崩溃后重试同一任务会从
 Postgres 检查点恢复，已完成节点不重复执行、不重复烧 token。
 
+### 告警 Webhook（P2）
+
+`POST /v1/alerts/{provider}` 支持 `alertmanager`、`grafana`、`generic`。请求体上限 1 MiB；生产环境必须配置 `LOGAGENT_WEBHOOK_SECRET`，否则返回 503。
+
+签名公式：`sha256=HMAC_SHA256(secret, "<unix_seconds>." + raw_body)`。请求头：
+
+| 请求头 | 说明 |
+|---|---|
+| `X-Logagent-Timestamp` | Unix 秒，默认允许 ±300 秒偏差 |
+| `X-Logagent-Signature` | 上式计算值 |
+| `X-Logagent-Idempotency-Key` | 可选；重复投递返回 `replay`，不重复计数 |
+| `X-Tenant-Id` | 租户 |
+
+```python
+import hashlib, hmac, json, time, urllib.request
+
+body = json.dumps({
+    "name": "HighErrorRate", "service": "payment-api",
+    "severity": "critical", "starts_at": "2026-12-13T11:50:00Z",
+}).encode()
+ts = str(int(time.time()))
+sig = "sha256=" + hmac.new(
+    b"your-secret", f"{ts}.".encode() + body, hashlib.sha256
+).hexdigest()
+request = urllib.request.Request(
+    "http://localhost:8000/v1/alerts/generic", data=body,
+    headers={
+        "Content-Type": "application/json", "X-Tenant-Id": "default",
+        "X-Logagent-Timestamp": ts, "X-Logagent-Signature": sig,
+    },
+    method="POST",
+)
+print(urllib.request.urlopen(request).read().decode())
+```
+
+语义：
+
+- 30 分钟内同指纹（租户 + 服务 + 告警名 + 稳定标签）合并为一个事故，`occurrence_count` 累加，不重复创建通知；
+- 窗口内计数超过 `LOGAGENT_ALERT_STORM_THRESHOLD` 后进入 `suppressed`，只累计计数并发送一次 `storm_detected`；
+- `resolved` 告警不会自动关闭事故，生命周期由人工确认/关闭；
+- 通知落 `notification_deliveries`，失败按 `2**attempts` 秒退避，超过 `LOGAGENT_NOTIFICATION_MAX_ATTEMPTS` 进入 `dead`；Worker 每分钟扫描到期记录补投。
+
+### 事故与审计（P2）
+
+```bash
+curl "http://localhost:8000/v1/incidents?status=open" -H "X-Tenant-Id: default"
+curl -X POST http://localhost:8000/v1/incidents/<id>/ack \
+  -H "X-Tenant-Id: default" -H "X-Actor: alice"
+curl -X POST http://localhost:8000/v1/incidents/<id>/close -H "X-Tenant-Id: default"
+curl -X POST http://localhost:8000/v1/incidents/<id>/reopen -H "X-Tenant-Id: default"
+curl "http://localhost:8000/v1/audit?action=incident.created&limit=20" \
+  -H "X-Tenant-Id: default"
+```
+
+状态流转：`open → analyzing → analyzed → acknowledged → closed`，`closed → open` 可重开；非法转换返回 409。P2 提供 `ack/close/reopen`，`analyzing/analyzed` 由后续分析阶段驱动。
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -198,6 +266,13 @@ Postgres 检查点恢复，已完成节点不重复执行、不重复烧 token�
 | `/v1/chat` | POST | 提交对话排查，返回 `run_id`（202） |
 | `/v1/chat/{run_id}` | GET | 查询运行状态与最终答案 |
 | `/v1/chat/{run_id}/events` | GET | SSE 取证进度流（支持断线重连回放） |
+| `/v1/alerts/{provider}` | POST | 接收入站告警（HMAC、幂等、去重/风暴抑制） |
+| `/v1/incidents` | GET | 查询事故列表（状态/服务/时间窗） |
+| `/v1/incidents/{id}` | GET | 事故详情、报告与证据 |
+| `/v1/incidents/{id}/ack` | POST | 确认事故 |
+| `/v1/incidents/{id}/close` | POST | 关闭事故 |
+| `/v1/incidents/{id}/reopen` | POST | 重开已关闭事故 |
+| `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |
 
 租户通过 `X-Tenant-Id` 请求头传递，未提供时使用 `LOGAGENT_DEFAULT_TENANT`（默认 `default`）。
 
@@ -210,12 +285,15 @@ log-agent/
 │   ├── graph/             LangGraph 编排：State/预算/节点/检查点
 │   ├── llm/               LLM 抽象：OpenAI 兼容 + Anthropic 双协议路由、脱敏
 │   ├── tools/             Agent 只读工具（日志检索/聚合/字段）
-│   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥
+│   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库
+│   ├── notifications/     通知渠道、投递重试与死信
+│   ├── security/          Webhook HMAC 签名
+│   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥 + 通知重试
 │   ├── prompts/           版本化提示词（vYYYYMMDD/）
 │   ├── models/            统一日志/告警/证据/报告模型
 │   ├── sources/           LogSource 协议与适配器（fake/file）
 │   ├── storage/           SQLAlchemy 模型与数据库访问
-│   ├── observability/     structlog、Prometheus、OpenTelemetry
+│   ├── observability/     structlog、Prometheus、OpenTelemetry、审计
 │   ├── utils/             时间解析等通用工具
 │   ├── config.py          配置（pydantic-settings）
 │   └── cli.py             命令行入口
@@ -278,8 +356,8 @@ uv run alembic upgrade head
 |---|---|---|
 | P0 | 工程基座、统一模型、Fake/File 日志源、API/CLI、迁移、可观测性 | ✅ 完成 |
 | P1 | LangGraph 编排、检查点、Arq Worker、SSE、预算守卫、LLM 双协议路由、日志工具 | ✅ 完成 |
-| P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | 下一步 |
-| P3 | 服务目录、代码索引（tree-sitter + pgvector）、堆栈解析、代码工具 | 计划中 |
+| P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | ✅ 完成 |
+| P3 | 服务目录、代码索引（tree-sitter + pgvector）、堆栈解析、代码工具 | 下一步 |
 | P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 计划中 |
 | P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 计划中 |
 | P6 | K8s 部署、备份恢复、灰度与值班手册 | 计划中 |
