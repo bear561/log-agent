@@ -35,6 +35,7 @@ class AlertPayload(BaseModel):
     labels: dict[str, str] = Field(default_factory=dict)
     annotations: dict[str, str] = Field(default_factory=dict)
     starts_at: datetime
+    event_key: str | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("starts_at")
