@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/sources/file.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 文件日志源：JSONL/纯文本解析、检索与聚合
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -57,7 +65,7 @@ def _first(payload: dict[str, Any], keys: tuple[str, ...]) -> Any:
 def _parse_timestamp(value: Any) -> datetime | None:
     if isinstance(value, (int, float)):
         seconds = float(value)
-        if seconds > 1e11:  # milliseconds
+        if seconds > 1e11:  # 毫秒时间戳
             seconds /= 1000.0
         try:
             return datetime.fromtimestamp(seconds, tz=UTC)
@@ -84,10 +92,9 @@ def _stringify(value: Any) -> str:
 
 
 class FileSource(LogSource):
-    """JSONL / plain-text log file adapter.
+    """JSONL / 纯文本日志文件适配器。
 
-    JSON lines are mapped onto LogEvent via common field aliases; plain text
-    lines fall back to regex timestamp + level detection.
+    JSON 行通过常见字段别名映射到 LogEvent；纯文本行则用正则识别时间戳和级别。
     """
 
     def __init__(
@@ -212,7 +219,7 @@ class FileSource(LogSource):
             raw=line,
         )
 
-    # Kept for debugging/introspection.
+    # 保留用于调试/内省。
     def sample(self, limit: int = 10) -> list[dict[str, Any]]:
         events = self._load()[-limit:]
         return [

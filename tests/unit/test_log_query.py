@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : tests/unit/test_log_query.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 日志查询模型测试：时间窗口、级别归一化与限制边界
+"""
+
 from datetime import datetime
 
 import pytest

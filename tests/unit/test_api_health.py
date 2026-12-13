@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : tests/unit/test_api_health.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 健康检查与日志源列表 API 测试
+"""
+
 from fastapi.testclient import TestClient
 
 from logagent.api.app import app

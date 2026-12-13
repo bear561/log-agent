@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : tests/unit/test_time.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 时间解析与查询窗口解析测试
+"""
+
 from datetime import UTC, datetime
 
 import pytest

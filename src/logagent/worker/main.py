@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/worker/main.py
+@Time    : 2026-12-13
+@Author  : Xiong Jie
+@Desc    : arq worker 入口：执行聊天调查并持久化结果
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import redis.asyncio as aioredis
+from arq.connections import RedisSettings
+
+from logagent.config import get_settings
+from logagent.graph import (
+    BudgetState,
+    GraphDeps,
+    build_graph,
+    final_state,
+    iter_run_events,
+    make_checkpointer,
+    run_config,
+)
+from logagent.graph.state import AgentState
+from logagent.llm.router import ModelRouter
+from logagent.observability.metrics import ANALYSIS_RUNS, BUDGET_EXCEEDED
+from logagent.prompts import PROMPT_VERSION
+from logagent.sources import build_registry
+from logagent.storage.db import session_scope
+from logagent.storage.models import AgentRun
+from logagent.utils.aio import use_selector_event_loop
+from logagent.utils.time import utcnow
+from logagent.worker.events import RedisEventSink
+
+# 必须在 arq 创建事件循环前执行（Windows 上的 psycopg 异步）。
+use_selector_event_loop()
+
+
+def _load_run(run_id: str) -> dict[str, Any] | None:
+    with session_scope() as session:
+        run = session.get(AgentRun, run_id)
+        if run is None:
+            return None
+        return {
+            "tenant_id": run.tenant_id,
+            "status": run.status,
+            "input": run.input or {},
+        }
+
+
+def _mark_running(run_id: str) -> None:
+    with session_scope() as session:
+        run = session.get(AgentRun, run_id)
+        if run is not None:
+            run.status = "running"
+            run.started_at = utcnow()
+
+
+def _persist_result(
+    run_id: str,
+    *,
+    status: str,
+    output: dict | None,
+    tokens_in: int,
+    tokens_out: int,
+    error: str | None,
+) -> None:
+    with session_scope() as session:
+        run = session.get(AgentRun, run_id)
+        if run is None:
+            return
+        run.status = status
+        run.output = output
+        run.tokens_in = tokens_in
+        run.tokens_out = tokens_out
+        run.error = error
+        run.model = get_settings().llm_model
+        run.prompt_version = PROMPT_VERSION
+        run.finished_at = utcnow()
+
+
+def _input_state(run_id: str, run: dict[str, Any]) -> AgentState:
+    payload = run["input"]
+    return {
+        "run_id": run_id,
+        "tenant_id": run["tenant_id"],
+        "mode": "chat",
+        "question": payload.get("question", ""),
+        "service": payload.get("service"),
+        "since": payload.get("since"),
+        "until": payload.get("until"),
+        "evidence": [],
+        "errors": [],
+        "budget": BudgetState.from_settings(get_settings()),
+    }
+
+
+async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
+    """Arq 任务：执行对话式排查，并支持检查点恢复。
+
+    thread_id == run_id，任务重试时会从最后一个 Postgres 检查点继续，
+    而不是重跑已完成的节点。
+    """
+    settings = get_settings()
+    run = await asyncio.to_thread(_load_run, run_id)
+    if run is None or run["status"] == "succeeded":
+        return
+    await asyncio.to_thread(_mark_running, run_id)
+
+    sink = RedisEventSink(
+        aioredis.from_url(settings.redis_url), run_id, settings.run_event_ttl_seconds
+    )
+    router = ModelRouter(settings)
+    deps = GraphDeps(router=router, sources=build_registry(settings), settings=settings)
+
+    status = "failed"
+    error: str | None = None
+    output: dict | None = None
+    tokens_in = 0
+    tokens_out = 0
+    try:
+        async with make_checkpointer(settings) as checkpointer:
+            graph = build_graph(deps, checkpointer)
+            # 重试的任务会看到检查点中的待执行节点：用 None 输入继续，而不是从 START 重来。
+            existing = await graph.aget_state(run_config(run_id))
+            input_state = None if existing.next else _input_state(run_id, run)
+            async for event in iter_run_events(graph, input_state, run_id):
+                await sink.publish(event)
+            snapshot = await final_state(graph, run_id)
+            values = snapshot.values
+            answer = values.get("answer")
+            budget = values.get("budget")
+            tokens_in = budget.tokens_in if budget else 0
+            tokens_out = budget.tokens_out if budget else 0
+            if answer is not None:
+                output = answer.model_dump(mode="json")
+                status = "succeeded"
+                if budget and budget.degraded_flags:
+                    BUDGET_EXCEEDED.labels(run["tenant_id"]).inc()
+            else:
+                error = "图执行结束但没有产出结论"
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        await sink.publish({"type": "error", "message": error})
+        raise
+    finally:
+        await asyncio.to_thread(
+            _persist_result,
+            run_id,
+            status=status,
+            output=output,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            error=error,
+        )
+        ANALYSIS_RUNS.labels("chat", status).inc()
+        job_try = ctx.get("job_try", 1)
+        if status == "succeeded" or job_try >= ctx.get("max_tries", 3):
+            await sink.publish({"type": "done", "status": status})
+        await sink.aclose()
+        await router.aclose()
+
+
+class WorkerSettings:
+    """Arq 入口：``uv run arq logagent.worker.main.WorkerSettings``。"""
+
+    functions = [run_chat]
+    job_timeout = get_settings().worker_job_timeout_seconds
+    max_tries = 3
+    keep_result = 3600
+    redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+
+
+__all__ = ["WorkerSettings", "run_chat"]

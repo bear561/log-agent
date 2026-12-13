@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/utils/time.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 时间解析工具：UTC 归一化、相对时间与查询窗口解析
+"""
+
 from __future__ import annotations
 
 import re
@@ -12,7 +20,7 @@ def utcnow() -> datetime:
 
 
 def ensure_utc(value: datetime) -> datetime:
-    """Treat naive datetimes as UTC; convert aware datetimes to UTC."""
+    """将无时区时间视为 UTC；带时区时间统一转换为 UTC。"""
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
@@ -24,7 +32,7 @@ def parse_time(
     now: datetime | None = None,
     default: datetime | None = None,
 ) -> datetime:
-    """Parse 'now', relative windows (30m/2h/1d/1w) or ISO8601."""
+    """解析 'now'、相对时间窗（30m/2h/1d/1w）或 ISO8601。"""
     now = ensure_utc(now) if now else utcnow()
     if value is None or not value.strip():
         if default is not None:

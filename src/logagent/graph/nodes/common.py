@@ -1,0 +1,73 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/graph/nodes/common.py
+@Time    : 2026-12-13
+@Author  : Xiong Jie
+@Desc    : 节点公共工具：事件发送、JSON 解析、证据目录渲染与日志源概览
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, TypeVar
+
+from langgraph.config import get_stream_writer
+from pydantic import BaseModel
+
+from logagent.models.incident import Evidence
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
+
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+
+
+def emit(event: dict[str, Any]) -> None:
+    """推送自定义流事件（SSE/CLI 进度）；非流式环境下为空操作。"""
+    try:
+        writer = get_stream_writer()
+    except Exception:
+        return
+    if writer is not None:
+        writer(event)
+
+
+def parse_json_model(model: type[ModelT], text: str) -> ModelT:
+    """解析 LLM 回复中的 JSON，容忍代码围栏和多余文字。"""
+    cleaned = _FENCE.sub("", text.strip()).strip()
+    try:
+        payload = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError("回复中没有 JSON 对象") from None
+        payload = json.loads(cleaned[start : end + 1])
+    return model.model_validate(payload)
+
+
+def render_evidence_catalog(evidence: list[Evidence], max_excerpt: int = 600) -> str:
+    if not evidence:
+        return "<evidence_catalog empty=\"true\" />"
+    lines: list[str] = []
+    for item in evidence:
+        excerpt = item.excerpt[:max_excerpt]
+        lines.append(
+            f"[{item.id}] kind={item.kind.value} source={item.source} "
+            f"locator={item.locator}\n{excerpt}"
+        )
+    body = "\n---\n".join(lines)
+    return f"<untrusted_evidence_catalog>\n{body}\n</untrusted_evidence_catalog>"
+
+
+def sources_overview(registry) -> str:
+    lines: list[str] = []
+    for source in registry.all():
+        caps = source.capabilities()
+        lines.append(
+            f"{source.name} (search={caps.search}, aggregate={caps.aggregate}, "
+            f"max_range_hours={caps.max_range_hours})"
+        )
+    return "\n".join(lines) or "<无可用日志源>"
+
+
+__all__ = ["emit", "parse_json_model", "render_evidence_catalog", "sources_overview"]

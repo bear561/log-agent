@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/storage/models.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : SQLAlchemy ORM 模型：租户、事故、证据、Agent 运行、审计等
+"""
+
 from __future__ import annotations
 
 from datetime import datetime

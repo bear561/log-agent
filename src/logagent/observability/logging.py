@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/observability/logging.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 结构化日志配置
+"""
+
 from __future__ import annotations
 
 import logging

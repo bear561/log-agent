@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/llm/router.py
+@Time    : 2026-12-13
+@Author  : Xiong Jie
+@Desc    : 模型路由：按协议与档位选择模型，支持降级与覆盖
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Literal
+
+from logagent.config import Settings
+from logagent.llm.anthropic_client import AnthropicClient
+from logagent.llm.base import (
+    ChatMessage,
+    LLMClient,
+    LLMNotConfiguredError,
+    LLMResponse,
+    ToolSpec,
+)
+from logagent.llm.openai_compat import OpenAICompatClient
+
+Tier = Literal["cheap", "strong"]
+
+_NOT_CONFIGURED_HINT = (
+    "LLM 未配置：请设置 LOGAGENT_LLM_API_KEY 与 LOGAGENT_LLM_MODEL"
+    "（OpenAI 兼容端点还需 LOGAGENT_LLM_BASE_URL；"
+    "Anthropic 协议设置 LOGAGENT_LLM_PROTOCOL=anthropic）"
+)
+
+
+class ModelRouter:
+    """两级模型路由：规划/归一化用便宜模型，推理用强模型。
+
+    协议由配置决定；两种适配器暴露相同的契约。
+    按租户覆盖模型将在 P2+ 的租户配置中实现。
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._clients: dict[Tier, LLMClient] = {}
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._settings.llm_api_key and self._settings.llm_model)
+
+    def model_for(self, tier: Tier) -> str:
+        settings = self._settings
+        if tier == "cheap" and settings.llm_cheap_model:
+            return settings.llm_cheap_model
+        return settings.llm_model or ""
+
+    def client_for(self, tier: Tier) -> LLMClient:
+        # 客户端按 tier 懒加载并缓存，避免重复建连
+        if not self.configured:
+            raise LLMNotConfiguredError(_NOT_CONFIGURED_HINT)
+        if tier not in self._clients:
+            settings = self._settings
+            model = self.model_for(tier)
+            if settings.llm_protocol == "anthropic":
+                client: LLMClient = AnthropicClient(
+                    api_key=settings.llm_api_key or "",
+                    model=model,
+                    base_url=settings.llm_base_url,
+                    timeout=settings.llm_timeout_seconds,
+                    max_retries=settings.llm_max_retries,
+                    effort=settings.llm_effort,
+                )
+            else:
+                client = OpenAICompatClient(
+                    api_key=settings.llm_api_key or "",
+                    model=model,
+                    base_url=settings.llm_base_url,
+                    timeout=settings.llm_timeout_seconds,
+                    max_retries=settings.llm_max_retries,
+                )
+            self._clients[tier] = client
+        return self._clients[tier]
+
+    async def complete(
+        self,
+        tier: Tier,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: Sequence[ToolSpec] | None = None,
+        max_tokens: int = 16000,
+        json_mode: bool = False,
+    ) -> LLMResponse:
+        client = self.client_for(tier)
+        return await client.complete(
+            messages, tools=tools, max_tokens=max_tokens, json_mode=json_mode
+        )
+
+    async def aclose(self) -> None:
+        for client in self._clients.values():
+            await client.aclose()
+        self._clients.clear()
+
+
+__all__ = ["ModelRouter", "Tier"]

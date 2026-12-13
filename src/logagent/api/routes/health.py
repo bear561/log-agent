@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/api/routes/health.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 健康检查路由：存活探针与就绪探针
+"""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException

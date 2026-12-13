@@ -1,8 +1,9 @@
-"""initial schema
-
-Revision ID: 0001_initial
-Revises:
-Create Date: 2026-12-02
+# -*- coding: utf-8 -*-
+"""
+@File    : migrations/versions/0001_initial.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 初始数据库架构迁移：租户、日志、证据、Agent 运行与审计等表
 """
 
 from collections.abc import Sequence

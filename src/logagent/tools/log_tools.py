@@ -1,0 +1,227 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/tools/log_tools.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 日志工具集：搜索、聚合、字段与源列表，供 LLM 调用
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from logagent.llm.redact import redact
+from logagent.models.incident import Evidence, EvidenceKind
+from logagent.models.log import LogEvent, LogQuery
+from logagent.sources.base import LogSource
+from logagent.tools.base import Tool, ToolContext, ToolResult
+from logagent.utils.time import parse_time, utcnow
+
+UNTRUSTED_OPEN = "<untrusted_log_data>"
+UNTRUSTED_CLOSE = "</untrusted_log_data>"
+
+
+class LogSearchArgs(BaseModel):
+    source: str | None = Field(
+        default=None, description="日志源名称；缺省时按服务路由到所有可用源"
+    )
+    services: list[str] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    start: str = Field(description="ISO8601 UTC 或相对时间，如 2h")
+    end: str = Field(default="now", description="ISO8601 UTC 或 now")
+    limit: int = Field(default=20, ge=1, le=50)
+    order: Literal["asc", "desc"] = "desc"
+
+
+class LogAggregateArgs(BaseModel):
+    source: str
+    group_by: list[str] = Field(min_length=1, max_length=3)
+    services: list[str] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    start: str
+    end: str = "now"
+
+
+class LogFieldsArgs(BaseModel):
+    source: str
+    service: str | None = None
+
+
+def _build_query(
+    args: LogSearchArgs | LogAggregateArgs, ctx: ToolContext, limit: int
+) -> tuple[LogQuery, list[str]]:
+    notes: list[str] = []
+    now = utcnow()
+    start = parse_time(args.start, now=now)
+    end = parse_time(args.end, now=now, default=now)
+    max_window = timedelta(hours=ctx.settings.max_query_hours)
+    if end - start > max_window:
+        start = end - max_window
+        notes.append(f"时间窗已收缩到上限 {ctx.settings.max_query_hours} 小时")
+    if start >= end:
+        raise ValueError("start 必须早于 end")
+    query = LogQuery(
+        services=args.services,
+        levels=args.levels,
+        keywords=args.keywords,
+        start=start,
+        end=end,
+        limit=limit,
+        order=getattr(args, "order", "desc"),
+    )
+    return query, notes
+
+
+def _event_excerpt(event: LogEvent) -> str:
+    parts = [
+        event.ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        f"[{event.level or '-'}]",
+        event.service or "-",
+        event.message,
+    ]
+    if event.trace_id:
+        parts.append(f"trace_id={event.trace_id}")
+    return redact(" ".join(parts))
+
+
+def _event_evidence(
+    ctx: ToolContext, source: LogSource, event: LogEvent, query: LogQuery
+) -> Evidence:
+    return Evidence(
+        id=ctx.new_evidence_id(),
+        kind=EvidenceKind.LOG,
+        source=source.name,
+        locator=f"{source.name}:{event.id or event.ts.isoformat()}",
+        excerpt=_event_excerpt(event)[:2000],
+        query=query.model_dump_json(),
+    )
+
+
+def _resolve_sources(ctx: ToolContext, name: str | None, service: str | None) -> list[LogSource]:
+    if name:
+        return [ctx.registry.get(name)]
+    return ctx.registry.resolve(service)
+
+
+async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:
+    limit = min(args.limit, ctx.settings.agent_search_limit)
+    query, notes = _build_query(args, ctx, limit)
+    sources = _resolve_sources(ctx, args.source, args.services[0] if args.services else None)
+
+    collected: list[tuple[LogSource, LogEvent]] = []
+    for source in sources:
+        if not source.capabilities().search:
+            notes.append(f"源 {source.name} 不支持 search，已跳过")
+            continue
+        try:
+            events = await source.search(query)
+        except Exception as exc:
+            notes.append(f"源 {source.name} 查询失败: {exc}")
+            continue
+        collected.extend((source, event) for event in events)
+
+    collected.sort(key=lambda pair: pair[1].ts, reverse=query.order == "desc")
+    collected = collected[:limit]
+
+    evidence = [
+        _event_evidence(ctx, source, event, query) for source, event in collected
+    ]
+    lines = [f"{item.id} | {item.excerpt}" for item in evidence]
+    header = f"命中 {len(evidence)} 条（limit={limit}）。"
+    if notes:
+        header += " 注意: " + "; ".join(notes)
+    if not evidence:
+        header += " 无匹配日志；可尝试放宽时间窗、去掉部分 keyword 或更换 level。"
+    content = f"{header}\n{UNTRUSTED_OPEN}\n" + "\n".join(lines) + f"\n{UNTRUSTED_CLOSE}"
+    return ToolResult(content=content, evidence=evidence)
+
+
+async def _aggregate(args: LogAggregateArgs, ctx: ToolContext) -> ToolResult:
+    query, notes = _build_query(args, ctx, ctx.settings.max_query_limit)
+    source = ctx.registry.get(args.source)
+    if not source.capabilities().aggregate:
+        return ToolResult(
+            ok=False,
+            content=f"源 {source.name} 不支持聚合；请改用 log_search 后自行归纳。",
+        )
+    buckets = await source.aggregate(query, args.group_by)
+    evidence: list[Evidence] = []
+    lines: list[str] = []
+    for bucket in buckets[:50]:
+        item = Evidence(
+            id=ctx.new_evidence_id(),
+            kind=EvidenceKind.LOG,
+            source=source.name,
+            locator=f"{source.name}:aggregate:{json.dumps(bucket.key, ensure_ascii=False)}",
+            excerpt=redact(json.dumps({"key": bucket.key, "count": bucket.count},
+                                      ensure_ascii=False)),
+            query=query.model_dump_json(),
+        )
+        evidence.append(item)
+        lines.append(f"{item.id} | {bucket.key} -> {bucket.count}")
+    header = f"聚合完成，共 {len(buckets)} 组（展示前 {len(lines)} 组）。"
+    if notes:
+        header += " 注意: " + "; ".join(notes)
+    content = f"{header}\n{UNTRUSTED_OPEN}\n" + "\n".join(lines) + f"\n{UNTRUSTED_CLOSE}"
+    return ToolResult(content=content, evidence=evidence)
+
+
+async def _fields(args: LogFieldsArgs, ctx: ToolContext) -> ToolResult:
+    source = ctx.registry.get(args.source)
+    fields = await source.fields(args.service)
+    lines = [f"{field.name} ({field.type})" for field in fields]
+    return ToolResult(content="可用字段:\n" + ("\n".join(lines) or "<无 schema 信息>"))
+
+
+async def _list_sources(_: None, ctx: ToolContext) -> ToolResult:
+    lines: list[str] = []
+    for source in ctx.registry.all():
+        caps = source.capabilities()
+        lines.append(
+            f"{source.name}: search={caps.search} aggregate={caps.aggregate} "
+            f"schema={caps.field_schema} max_range_hours={caps.max_range_hours}"
+        )
+    return ToolResult(content="已配置日志源:\n" + ("\n".join(lines) or "<空>"))
+
+
+def build_log_tools() -> list[Tool]:
+    return [
+        Tool(
+            name="list_log_sources",
+            description="列出已配置的日志源及其能力（search/aggregate/schema/时间窗上限）。",
+            handler=_list_sources,
+        ),
+        Tool(
+            name="log_search",
+            description=(
+                "按内部 DSL 检索日志：服务、级别、关键词（AND 语义）、时间窗。"
+                "返回带证据 ID 的日志条目，供结论引用。只读。"
+            ),
+            handler=_search,
+            args_model=LogSearchArgs,
+        ),
+        Tool(
+            name="log_aggregate",
+            description=(
+                "对匹配日志按字段分组计数（如 service/level/host），用于看错误分布。"
+                "仅支持声明 aggregate 能力的源。只读。"
+            ),
+            handler=_aggregate,
+            args_model=LogAggregateArgs,
+        ),
+        Tool(
+            name="log_fields",
+            description="查看某个日志源的可用字段，帮助构造过滤条件。只读。",
+            handler=_fields,
+            args_model=LogFieldsArgs,
+        ),
+    ]
+
+
+__all__ = ["LogAggregateArgs", "LogFieldsArgs", "LogSearchArgs", "build_log_tools"]

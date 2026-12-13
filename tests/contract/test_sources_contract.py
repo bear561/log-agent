@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : tests/contract/test_sources_contract.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 日志源适配器契约测试：能力、时间窗口、过滤、限制与聚合
+"""
+
 from __future__ import annotations
 
 import json

@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/sources/querying.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 通用查询执行：字段匹配、过滤、限制、排序与聚合
+"""
+
 from __future__ import annotations
 
 import json

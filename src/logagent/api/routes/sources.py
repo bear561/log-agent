@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/api/routes/sources.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 日志源 API 路由：列出已注册日志源及其能力与健康状态
+"""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends

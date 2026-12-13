@@ -1,0 +1,36 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/graph/deps.py
+@Time    : 2026-12-13
+@Author  : Xiong Jie
+@Desc    : 图运行时依赖容器：日志源、LLM 路由与事件发射器
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from logagent.config import Settings
+from logagent.llm.router import ModelRouter
+from logagent.sources.registry import SourceRegistry
+from logagent.tools.base import ToolRegistry
+from logagent.tools.log_tools import build_log_tools
+from logagent.utils.time import utcnow
+
+
+@dataclass
+class GraphDeps:
+    """可注入依赖；测试中用假的 router 和日志源替换。"""
+
+    router: ModelRouter
+    sources: SourceRegistry
+    settings: Settings
+    now: Callable[[], datetime] = field(default=utcnow)
+
+    def tool_registry(self) -> ToolRegistry:
+        return ToolRegistry(build_log_tools())
+
+
+__all__ = ["GraphDeps"]

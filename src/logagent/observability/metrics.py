@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/observability/metrics.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : Prometheus 指标定义与 ASGI 暴露端点
+"""
+
 from __future__ import annotations
 
 from prometheus_client import Counter, Histogram, make_asgi_app

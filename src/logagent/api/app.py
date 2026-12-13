@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/api/app.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : FastAPI 应用工厂：中间件、指标、路由挂载与应用生命周期
+"""
+
 from __future__ import annotations
 
 import time
@@ -5,7 +13,7 @@ import time
 from fastapi import FastAPI, Request, Response
 
 from logagent import __version__
-from logagent.api.routes import health, sources
+from logagent.api.routes import chat, health, sources
 from logagent.config import get_settings
 from logagent.observability.logging import configure_logging
 from logagent.observability.metrics import (
@@ -26,6 +34,7 @@ def create_app() -> FastAPI:
         description="Production-grade log analysis agent",
     )
 
+    # 记录请求量与延迟；异常路径也按 500 计入
     @app.middleware("http")
     async def record_http_metrics(request: Request, call_next) -> Response:
         started = time.perf_counter()
@@ -45,6 +54,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(sources.router)
+    app.include_router(chat.router)
     app.mount("/metrics", prometheus_asgi_app())
 
     setup_tracing(app)

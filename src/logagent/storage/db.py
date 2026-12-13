@@ -1,6 +1,15 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/storage/db.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 数据库引擎/会话工厂、会话作用域与连接检查
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 
 from sqlalchemy import create_engine, text
@@ -30,7 +39,7 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 def get_db() -> Iterator[Session]:
-    """FastAPI dependency; caller owns transaction boundaries."""
+    """FastAPI 依赖；事务边界由调用方控制。"""
     session = get_session_factory()()
     try:
         yield session
@@ -38,8 +47,9 @@ def get_db() -> Iterator[Session]:
         session.close()
 
 
+@contextmanager
 def session_scope() -> Iterator[Session]:
-    """Transactional scope for workers and scripts."""
+    """供 worker 和脚本使用的事务作用域。"""
     session = get_session_factory()()
     try:
         yield session

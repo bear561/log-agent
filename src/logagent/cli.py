@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/cli.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : Typer 命令行入口：启动服务、检索日志、列出日志源与发起聊天调查
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -127,6 +135,121 @@ def sources() -> None:
             )
 
     asyncio.run(run())
+
+
+@app.command()
+def chat(
+    question: str = typer.Argument(..., help="排查问题，如『payment-api 最近为什么超时』"),
+    service: str | None = typer.Option(None, "--service", "-s"),
+    since: str | None = typer.Option(None, "--since", help="时间窗提示: 30m / 2h / ISO8601"),
+    until: str | None = typer.Option(None, "--until"),
+    memory: bool = typer.Option(False, "--memory", help="用内存检查点（无需 Postgres）"),
+    as_json: bool = typer.Option(False, "--json", help="输出最终结果 JSON"),
+) -> None:
+    """对话式日志排查（P1）：本地直接执行 LangGraph，流式打印取证进度。"""
+    # 延迟导入，保证 `logagent --help` 快速返回。
+    from uuid import uuid4
+
+    from logagent.graph import (
+        AgentState,
+        BudgetState,
+        GraphDeps,
+        build_graph,
+        final_state,
+        iter_run_events,
+        make_checkpointer,
+    )
+    from logagent.llm.router import ModelRouter
+    from logagent.utils.aio import use_selector_event_loop
+
+    use_selector_event_loop()
+    settings = get_settings()
+    if not (settings.llm_api_key and settings.llm_model):
+        typer.echo(
+            "LLM 未配置：请设置 LOGAGENT_LLM_API_KEY 与 LOGAGENT_LLM_MODEL"
+            "（OpenAI 兼容端点还需 LOGAGENT_LLM_BASE_URL）",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if memory:
+        settings = settings.model_copy(update={"checkpointer": "memory"})
+
+    async def run() -> None:
+        router = ModelRouter(settings)
+        deps = GraphDeps(router=router, sources=build_registry(settings), settings=settings)
+        run_id = str(uuid4())
+        state: AgentState = {
+            "run_id": run_id,
+            "tenant_id": settings.default_tenant,
+            "mode": "chat",
+            "question": question,
+            "service": service,
+            "since": since,
+            "until": until,
+            "evidence": [],
+            "errors": [],
+            "budget": BudgetState.from_settings(settings),
+        }
+        try:
+            async with make_checkpointer(settings) as checkpointer:
+                graph = build_graph(deps, checkpointer)
+                async for event in iter_run_events(graph, state, run_id):
+                    if not as_json:
+                        _print_progress(event)
+                snapshot = await final_state(graph, run_id)
+                answer = snapshot.values.get("answer")
+                evidence = snapshot.values.get("evidence", [])
+                budget = snapshot.values.get("budget")
+        finally:
+            await router.aclose()
+
+        if answer is None:
+            typer.echo("执行结束但没有产出结论", err=True)
+            raise typer.Exit(1)
+        if as_json:
+            typer.echo(
+                json.dumps(
+                    {
+                        "answer": answer.model_dump(mode="json"),
+                        "evidence": [item.model_dump(mode="json") for item in evidence],
+                        "degraded_flags": budget.degraded_flags if budget else [],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                    default=str,
+                )
+            )
+            return
+        typer.echo("\n" + "=" * 80)
+        typer.echo(answer.answer)
+        typer.echo(f"\n置信度: {answer.confidence.value}   引用: {answer.evidence_ids}")
+        if answer.follow_ups:
+            typer.echo("建议后续动作:")
+            for item in answer.follow_ups:
+                typer.echo(f"  - {item}")
+        if budget and budget.degraded_flags:
+            typer.echo(f"降级标记: {budget.degraded_flags}")
+
+    asyncio.run(run())
+
+
+def _print_progress(event: dict) -> None:
+    kind = event.get("type")
+    if kind == "progress":
+        typer.echo(f"[{event.get('node')}] {event.get('detail')}")
+    elif kind == "plan":
+        typer.echo(
+            f"[plan] {event.get('objective')} "
+            f"({event.get('start')} ~ {event.get('end')})"
+        )
+    elif kind == "tool_call":
+        args = json.dumps(event.get("arguments", {}), ensure_ascii=False)
+        typer.echo(f"  -> {event.get('tool')} {args[:200]}")
+    elif kind == "tool_result":
+        typer.echo(
+            f"  <- {event.get('tool')} ok={event.get('ok')} "
+            f"evidence={event.get('evidence_count')}"
+        )
 
 
 @app.command()

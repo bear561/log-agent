@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/sources/__init__.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 日志源包入口：根据配置构建默认源注册表
+"""
+
 from __future__ import annotations
 
 from logagent.config import Settings

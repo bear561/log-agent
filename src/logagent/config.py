@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/config.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 基于 pydantic-settings 的运行时配置（LOGAGENT_ 前缀环境变量）
+"""
+
 from __future__ import annotations
 
 from functools import lru_cache
@@ -7,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Runtime configuration. All env vars use the LOGAGENT_ prefix."""
+    """运行时配置。所有环境变量均使用 LOGAGENT_ 前缀。"""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -28,16 +36,38 @@ class Settings(BaseSettings):
 
     default_tenant: str = "default"
 
-    # Query guardrails
+    # 查询保护限制
     max_query_hours: int = 24
     max_query_limit: int = 500
     request_timeout_seconds: float = 10.0
 
-    # Local sources
+    # 本地日志源
     file_source_path: str | None = None
     fake_source_enabled: bool = True
 
-    # Observability
+    # LLM（P1）：不设默认端点，对话/分析需显式配置
+    llm_protocol: Literal["openai", "anthropic"] = "openai"
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str | None = None  # 强模型：假设与结论生成
+    llm_cheap_model: str | None = None  # 便宜模型：规划与归一化
+    llm_timeout_seconds: float = 60.0
+    llm_max_retries: int = 1
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+
+    # Agent 预算守卫
+    agent_max_tool_calls: int = 12
+    agent_max_tokens: int = 60_000
+    agent_max_wall_seconds: int = 300
+    analyst_max_steps: int = 8
+    agent_search_limit: int = 50
+
+    # 编排
+    checkpointer: Literal["postgres", "memory"] = "postgres"
+    run_event_ttl_seconds: int = 3600
+    worker_job_timeout_seconds: int = 600
+
+    # 可观测性
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"
 

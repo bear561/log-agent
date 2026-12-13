@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : migrations/env.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : Alembic 迁移环境：加载配置并执行同步/异步在线与离线迁移
+"""
+
 from __future__ import annotations
 
 from logging.config import fileConfig

@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施已完成，下一步进入 P1 LangGraph 编排。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0 基础设施、P1 LangGraph 编排核心已完成，下一步进入 P2 告警闭环。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -78,8 +78,13 @@ cp .env.example .env            # Windows PowerShell: Copy-Item .env.example .en
 # 4. 初始化数据库
 uv run alembic upgrade head
 
-# 5. 启动 API
+# 5. 配置 LLM（对话排查必需，见下方「配置」）
+
+# 6. 启动 API
 uv run logagent serve --reload
+
+# 7. 启动分析 Worker（另一个终端；HTTP 对话排查需要）
+uv run arq logagent.worker.main.WorkerSettings
 ```
 
 打开 <http://localhost:8000/docs> 查看 OpenAPI 文档。
@@ -120,6 +125,17 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_FAKE_SOURCE_ENABLED` | `true` | 启用内置演示日志源 |
 | `LOGAGENT_OTEL_ENABLED` | `false` | 是否启用 OpenTelemetry OTLP 上报 |
 | `LOGAGENT_OTEL_ENDPOINT` | `http://localhost:4317` | OTLP Collector 地址 |
+| `LOGAGENT_LLM_PROTOCOL` | `openai` | `openai`（OpenAI 兼容端点）或 `anthropic`（官方 SDK） |
+| `LOGAGENT_LLM_API_KEY` | 空 | **必填**（对话排查），未配置时接口返回 503 |
+| `LOGAGENT_LLM_MODEL` | 空 | **必填**，强模型（取证/结论）；anthropic 协议示例 `claude-opus-5-5` |
+| `LOGAGENT_LLM_CHEAP_MODEL` | 空 | 便宜模型（规划），留空与强模型相同 |
+| `LOGAGENT_LLM_BASE_URL` | 空 | OpenAI 兼容端点地址（DeepSeek/通义/Kimi/GLM/vLLM）；anthropic 可留空 |
+| `LOGAGENT_LLM_EFFORT` | `medium` | anthropic 协议思考深度 `low`~`max` |
+| `LOGAGENT_AGENT_MAX_TOOL_CALLS` | `12` | 单次运行工具调用预算 |
+| `LOGAGENT_AGENT_MAX_TOKENS` | `60000` | 单次运行 token 预算 |
+| `LOGAGENT_AGENT_MAX_WALL_SECONDS` | `300` | 单次运行墙钟预算 |
+| `LOGAGENT_ANALYST_MAX_STEPS` | `8` | 取证分析员 ReAct 步数上限 |
+| `LOGAGENT_CHECKPOINTER` | `postgres` | 图检查点存储；`memory` 用于无 Postgres 的本地演示 |
 
 ## 使用
 
@@ -139,6 +155,38 @@ uv run logagent sources
 
 `--since` / `--until` 支持 `now`、`30m`、`2h`、`1d` 和 ISO8601；`--service`、`--level`、`--keyword` 可重复传入。
 
+### 对话式排查（P1）
+
+```bash
+# 本地直跑 LangGraph，流式打印取证进度（--memory 无需 Postgres）
+uv run logagent chat "payment-api 最近为什么支付超时？" --service payment-api --since 2h --memory
+
+# 输出最终结果 JSON（答案 + 证据 + 降级标记）
+uv run logagent chat "错误分布是什么样" --json
+```
+
+需要先配置 LLM（`LOGAGENT_LLM_API_KEY` / `LOGAGENT_LLM_MODEL` / `LOGAGENT_LLM_BASE_URL`）。
+未配置时命令与 HTTP 接口都会返回明确的「LLM 未配置」错误。
+
+### HTTP 对话排查 + SSE
+
+```bash
+# 1. 提交排查（API 只投递，分析在 Worker 中执行）
+curl -X POST http://localhost:8000/v1/chat \
+  -H "Content-Type: application/json" -H "X-Tenant-Id: default" \
+  -d '{"question": "payment-api 为什么超时？", "service": "payment-api", "since": "2h"}'
+# -> 202 {"run_id": "...", "events": "/v1/chat/<id>/events", "result": "/v1/chat/<id>"}
+
+# 2. 订阅取证进度（SSE：progress / plan / tool_call / tool_result / answer / done）
+curl -N http://localhost:8000/v1/chat/<run_id>/events
+
+# 3. 查询最终结果
+curl http://localhost:8000/v1/chat/<run_id>
+```
+
+事件写入 Redis Stream（可回放 + 实时尾随）；Worker 崩溃后重试同一任务会从
+Postgres 检查点恢复，已完成节点不重复执行、不重复烧 token。
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -147,6 +195,9 @@ uv run logagent sources
 | `/readyz` | GET | 就绪探针（检查数据库） |
 | `/metrics` | GET | Prometheus 指标 |
 | `/v1/sources` | GET | 列出日志源、能力声明与健康状态 |
+| `/v1/chat` | POST | 提交对话排查，返回 `run_id`（202） |
+| `/v1/chat/{run_id}` | GET | 查询运行状态与最终答案 |
+| `/v1/chat/{run_id}/events` | GET | SSE 取证进度流（支持断线重连回放） |
 
 租户通过 `X-Tenant-Id` 请求头传递，未提供时使用 `LOGAGENT_DEFAULT_TENANT`（默认 `default`）。
 
@@ -155,7 +206,12 @@ uv run logagent sources
 ```
 log-agent/
 ├── src/logagent/
-│   ├── api/               FastAPI 应用、路由、依赖
+│   ├── api/               FastAPI 应用、路由、依赖、SSE
+│   ├── graph/             LangGraph 编排：State/预算/节点/检查点
+│   ├── llm/               LLM 抽象：OpenAI 兼容 + Anthropic 双协议路由、脱敏
+│   ├── tools/             Agent 只读工具（日志检索/聚合/字段）
+│   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥
+│   ├── prompts/           版本化提示词（vYYYYMMDD/）
 │   ├── models/            统一日志/告警/证据/报告模型
 │   ├── sources/           LogSource 协议与适配器（fake/file）
 │   ├── storage/           SQLAlchemy 模型与数据库访问
@@ -165,7 +221,8 @@ log-agent/
 │   └── cli.py             命令行入口
 ├── tests/
 │   ├── unit/              单元测试
-│   └── contract/          日志源契约测试
+│   ├── contract/          日志源契约测试
+│   └── graph/             图测试（mock LLM：路由/预算/引用/检查点恢复）
 ├── migrations/            Alembic 迁移
 ├── plan.md                架构与实施规划
 ├── pyproject.toml
@@ -220,8 +277,8 @@ uv run alembic upgrade head
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 工程基座、统一模型、Fake/File 日志源、API/CLI、迁移、可观测性 | ✅ 完成 |
-| P1 | LangGraph 编排、检查点、Arq Worker、SSE、预算守卫、日志工具 | 下一步 |
-| P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | 计划中 |
+| P1 | LangGraph 编排、检查点、Arq Worker、SSE、预算守卫、LLM 双协议路由、日志工具 | ✅ 完成 |
+| P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | 下一步 |
 | P3 | 服务目录、代码索引（tree-sitter + pgvector）、堆栈解析、代码工具 | 计划中 |
 | P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 计划中 |
 | P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 计划中 |

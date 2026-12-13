@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/sources/fake.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 内存假日志源：用于开发、演示与测试
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -35,7 +43,7 @@ _SERVICES = ["payment-api", "order-api", "user-api"]
 
 
 class FakeSource(LogSource):
-    """Deterministic in-memory source for tests and demos."""
+    """确定性的内存日志源，用于测试和演示。"""
 
     def __init__(
         self,

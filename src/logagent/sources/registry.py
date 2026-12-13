@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/sources/registry.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 日志源注册表：注册、查找与健康检查
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -6,7 +14,7 @@ from logagent.sources.base import LogSource
 
 
 class SourceRegistry:
-    """Holds configured log sources and resolves them by name or service."""
+    """保存已配置的日志源，并按名称或服务解析。"""
 
     def __init__(self, sources: Iterable[LogSource] = ()) -> None:
         self._sources: dict[str, LogSource] = {}
@@ -32,10 +40,9 @@ class SourceRegistry:
         return sorted(self._sources)
 
     def resolve(self, service: str | None = None) -> list[LogSource]:
-        """Resolve sources for a service.
+        """按服务解析日志源。
 
-        P3 will consult the service catalog; for now all registered sources
-        are candidates.
+        P3 会接入服务目录；目前所有已注册源都是候选。
         """
         return self.all()
 

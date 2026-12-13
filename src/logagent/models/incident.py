@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/models/incident.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 事故领域模型：告警、证据、假设与调查报告
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -17,7 +25,7 @@ class Severity(StrEnum):
 
 
 class AlertPayload(BaseModel):
-    """Normalized alert from any alerting platform."""
+    """来自任意告警平台的归一化告警。"""
 
     source: str
     name: str
@@ -44,7 +52,7 @@ class EvidenceKind(StrEnum):
 
 
 class Evidence(BaseModel):
-    """A citable piece of evidence. Every report claim must reference one."""
+    """可引用的证据片段。报告中的每条论断都必须引用一条。"""
 
     id: str
     kind: EvidenceKind

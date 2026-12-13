@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : tests/unit/test_file_source_text.py
+@Time    : 2026-12-02
+@Author  : Xiong Jie
+@Desc    : 文件日志源纯文本行回退与健康状态测试
+"""
+
 from datetime import UTC, datetime
 
 import pytest

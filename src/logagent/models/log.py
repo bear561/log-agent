@@ -1,3 +1,11 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/models/log.py
+@Time    : 2026-12-10
+@Author  : Xiong Jie
+@Desc    : 日志领域模型：事件、查询、字段过滤、聚合桶与源能力
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -8,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from logagent.utils.time import ensure_utc
 
+# 各日志格式的级别别名统一映射到内部级别
 LEVEL_ALIASES = {
     "warning": "warn",
     "warn": "warn",
@@ -46,7 +55,7 @@ class FieldFilter(BaseModel):
 
 
 class LogEvent(BaseModel):
-    """Unified log record across all backends."""
+    """跨后端的统一日志记录。"""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -73,7 +82,7 @@ class LogEvent(BaseModel):
 
 
 class LogQuery(BaseModel):
-    """Backend-agnostic query DSL. LLM may only produce this shape."""
+    """与后端无关的查询 DSL。LLM 只能产出这种结构。"""
 
     services: list[str] = Field(default_factory=list)
     levels: list[str] = Field(default_factory=list)
