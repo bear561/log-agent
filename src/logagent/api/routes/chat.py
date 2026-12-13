@@ -13,14 +13,13 @@ import json
 from typing import Any
 
 import redis.asyncio as aioredis
-from arq import create_pool
-from arq.connections import ArqRedis, RedisSettings
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from logagent.api.deps import require_api_token, tenant_id
+from logagent.api.queue import enqueue_job
 from logagent.api.sse import SSE_HEADERS, sse_message
 from logagent.config import get_settings
 from logagent.storage.db import get_db, session_scope
@@ -46,25 +45,9 @@ class ChatRequest(BaseModel):
     until: str | None = None
 
 
-# 进程内复用 Arq 连接池，避免每次请求都建连
-_arq_pool: ArqRedis | None = None
-_arq_lock = asyncio.Lock()
-
-
-async def get_arq_pool() -> ArqRedis:
-    global _arq_pool
-    async with _arq_lock:
-        if _arq_pool is None:
-            _arq_pool = await create_pool(
-                RedisSettings.from_dsn(get_settings().redis_url)
-            )
-    return _arq_pool
-
-
 async def enqueue_run(run_id: str) -> None:
     # 用 run_id 作为 job_id：重复投递不会产生重复任务
-    pool = await get_arq_pool()
-    await pool.enqueue_job("run_chat", run_id, _job_id=f"chat:{run_id}")
+    await enqueue_job("run_chat", run_id, job_id=f"chat:{run_id}")
 
 
 def _get_run(db: Session, run_id: str, tenant: str) -> AgentRun:
