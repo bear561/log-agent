@@ -236,6 +236,7 @@ print(urllib.request.urlopen(request).read().decode())
 
 语义：
 
+- 未提供 `X-Logagent-Idempotency-Key` 时，每次投递都按一次告警处理，由指纹去重合并计数；提供该头时，相同 key 视为重放并返回 `replay`，不重复计数；
 - 30 分钟内同指纹（租户 + 服务 + 告警名 + 稳定标签）合并为一个事故，`occurrence_count` 累加，不重复创建通知；
 - 窗口内计数超过 `LOGAGENT_ALERT_STORM_THRESHOLD` 后进入 `suppressed`，只累计计数并发送一次 `storm_detected`；
 - `resolved` 告警不会自动关闭事故，生命周期由人工确认/关闭；

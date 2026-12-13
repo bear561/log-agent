@@ -129,6 +129,8 @@ def test_same_idempotency_key_is_replay(session_factory):
         session.commit()
         assert result.results[0].decision is AlertDecision.REPLAY
         assert session.query(Incident).one().occurrence_count == 1
+        actions = [row.action for row in session.query(AuditLog)]
+        assert actions.count("alert.received") == 2
 
 
 def test_stale_alert_creates_new_incident(session_factory):
@@ -199,6 +201,114 @@ def test_tenant_isolation(session_factory):
         )
         session.commit()
         assert session.query(Incident).count() == 2
+
+
+def test_no_header_duplicates_dedupe_and_storm(session_factory):
+    settings = _settings(alert_storm_threshold=2)
+    with session_factory() as session:
+        service = _service(settings)
+        decisions = []
+        for _ in range(3):
+            result = service.ingest(
+                session,
+                tenant_id="t1",
+                provider="alertmanager",
+                payload=_payload(),
+                idempotency_key=None,
+            )
+            decisions.append(result.results[0].decision)
+        session.commit()
+        assert decisions == [
+            AlertDecision.CREATED,
+            AlertDecision.DEDUPED,
+            AlertDecision.SUPPRESSED,
+        ]
+        assert session.query(Incident).one().occurrence_count == 3
+        events = {row.event for row in session.query(NotificationDelivery)}
+        assert events == {"incident_created", "storm_detected"}
+
+
+def test_no_header_stale_alert_creates_new_incident(session_factory):
+    with session_factory() as session:
+        later = NOW + timedelta(minutes=31)
+        _service(now=NOW).ingest(
+            session, tenant_id="t1", provider="alertmanager",
+            payload=_payload(), idempotency_key=None,
+        )
+        result = _service(now=later).ingest(
+            session, tenant_id="t1", provider="alertmanager",
+            payload=_payload(), idempotency_key=None,
+        )
+        session.commit()
+        assert result.results[0].decision is AlertDecision.CREATED
+        assert session.query(Incident).count() == 2
+
+
+def test_no_header_closed_incident_creates_new_incident(session_factory):
+    with session_factory() as session:
+        service = _service()
+        service.ingest(
+            session, tenant_id="t1", provider="alertmanager",
+            payload=_payload(), idempotency_key=None,
+        )
+        incident = session.query(Incident).one()
+        incident.status = "closed"
+        session.commit()
+        result = service.ingest(
+            session, tenant_id="t1", provider="alertmanager",
+            payload=_payload(), idempotency_key=None,
+        )
+        session.commit()
+        assert result.results[0].decision is AlertDecision.CREATED
+        assert session.query(Incident).count() == 2
+
+
+def test_forced_idempotency_conflict_replays(session_factory, monkeypatch):
+    service = _service()
+    original = service._find_event
+    calls = {"n": 0}
+
+    def flaky_find(db, tenant_id, key):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return None
+        return original(db, tenant_id, key)
+
+    monkeypatch.setattr(service, "_find_event", flaky_find)
+    with session_factory() as session:
+        first = service.ingest(
+            session, tenant_id="t1", provider="alertmanager",
+            payload=_payload(), idempotency_key="req-1",
+        )
+        second = service.ingest(
+            session, tenant_id="t1", provider="alertmanager",
+            payload=_payload(), idempotency_key="req-1",
+        )
+        session.commit()
+        assert first.results[0].decision is AlertDecision.CREATED
+        assert second.results[0].decision is AlertDecision.REPLAY
+        assert session.query(Incident).count() == 1
+        assert session.query(AlertEvent).count() == 1
+
+
+def test_postgres_fingerprint_lock_is_acquired(session_factory, monkeypatch):
+    with session_factory() as session:
+        executed: list[dict] = []
+
+        class FakeDialect:
+            name = "postgresql"
+
+        class FakeBind:
+            dialect = FakeDialect()
+
+        monkeypatch.setattr(session, "get_bind", lambda: FakeBind())
+        monkeypatch.setattr(
+            session,
+            "execute",
+            lambda statement, params=None: executed.append(params),
+        )
+        AlertIngestService._lock_fingerprint_row(session, "t1", "fp")
+        assert executed and executed[0]["key"] == "t1:fp"
 
 
 def test_multi_alert_payload_can_include_resolved_without_closing(session_factory):

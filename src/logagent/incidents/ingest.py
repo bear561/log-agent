@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,6 +41,10 @@ _DECISION_VALUE = {
     "dedupe": AlertDecision.DEDUPED.value,
     "suppress": AlertDecision.SUPPRESSED.value,
 }
+
+# 进程内按 (tenant, fingerprint) 串行化；Postgres 另有事务级 advisory lock 覆盖多进程。
+_fingerprint_locks: dict[tuple[str, str], threading.Lock] = {}
+_fingerprint_locks_guard = threading.Lock()
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -153,7 +160,10 @@ class AlertIngestService:
         base = (header_key or "").strip()
         if base:
             return f"{base[:100]}:{index}"
-        return _canonical_key(provider, alert)
+        # 无幂等头时每次投递都视为一次告警，由指纹去重合并；
+        # 内容哈希只用于排查，不能作为永久 replay 依据（否则去重/风暴/窗口失效）。
+        content = _canonical_key(provider, alert)[:40]
+        return f"auto:{content}:{uuid4().hex}"
 
     def _find_event(
         self, db: Session, tenant_id: str, idempotency_key: str
@@ -176,6 +186,20 @@ class AlertIngestService:
         ip: str | None,
     ) -> IngestOutcome:
         incident = db.get(Incident, event.incident_id)
+        record_audit(
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            action="alert.received",
+            resource_type="alert_event",
+            resource_id=event.id,
+            detail={
+                "provider": event.provider,
+                "fingerprint": event.fingerprint,
+                "decision": AlertDecision.REPLAY.value,
+            },
+            ip=ip,
+        )
         record_audit(
             db,
             tenant_id=tenant_id,
@@ -212,6 +236,24 @@ class AlertIngestService:
         )
 
     @staticmethod
+    def _lock_fingerprint_row(
+        db: Session, tenant_id: str, fingerprint: str
+    ) -> None:
+        """Postgres 下按指纹加事务级 advisory lock，覆盖多进程写入。
+
+        SQLite/测试环境无 advisory lock，由进程内锁串行化。
+        """
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            db.execute(
+                text(
+                    "SELECT pg_advisory_xact_lock("
+                    "hashtextextended(:key, 0))"
+                ),
+                {"key": f"{tenant_id}:{fingerprint}"},
+            )
+
+    @staticmethod
     def _snapshot(incident: Incident) -> IncidentSnapshot:
         return IncidentSnapshot(
             id=incident.id,
@@ -239,6 +281,38 @@ class AlertIngestService:
         ip: str | None,
     ) -> tuple[IngestOutcome, list[str]]:
         fingerprint = compute_fingerprint(tenant_id, alert)
+        lock_key = (tenant_id, fingerprint)
+        with _fingerprint_locks_guard:
+            lock = _fingerprint_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            self._lock_fingerprint_row(db, tenant_id, fingerprint)
+            return self._ingest_one_locked(
+                db,
+                tenant_id=tenant_id,
+                provider=provider,
+                alert=alert,
+                idempotency_key=idempotency_key,
+                now=now,
+                window=window,
+                actor=actor,
+                ip=ip,
+                fingerprint=fingerprint,
+            )
+
+    def _ingest_one_locked(
+        self,
+        db: Session,
+        *,
+        tenant_id: str,
+        provider: str,
+        alert: AlertPayload,
+        idempotency_key: str,
+        now: datetime,
+        window: timedelta,
+        actor: str,
+        ip: str | None,
+        fingerprint: str,
+    ) -> tuple[IngestOutcome, list[str]]:
         existing = self._latest_incident(db, tenant_id, fingerprint)
         snapshot = self._snapshot(existing) if existing is not None else None
         decision = decide(
@@ -376,6 +450,9 @@ class AlertIngestService:
             db.flush()
             return incident
 
+        if decision.storm_count == 1:
+            # 新的风暴窗口：允许下一次风暴再次发送一次摘要。
+            existing.storm_notified_at = None
         existing.occurrence_count = decision.occurrence_count
         existing.storm_count = decision.storm_count
         existing.storm_window_start = decision.storm_window_start

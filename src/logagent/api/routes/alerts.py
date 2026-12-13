@@ -22,7 +22,10 @@ from logagent.config import get_settings
 from logagent.incidents.ingest import AlertIngestService
 from logagent.incidents.normalize import AlertNormalizationError
 from logagent.incidents.ratelimit import TenantRateLimiter
-from logagent.notifications.service import NotificationService
+from logagent.notifications.service import (
+    NotificationService,
+    notification_job_id,
+)
 from logagent.observability.audit import record_audit
 from logagent.observability.metrics import ALERT_INGESTION
 from logagent.security.signing import SignatureError, verify_signature
@@ -33,6 +36,17 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/v1/alerts", tags=["alerts"])
 
 _rate_limiter: TenantRateLimiter | None = None
+
+
+def _declared_too_large(content_length: str | None, limit: int) -> bool:
+    """在读取 body 前按 Content-Length 拒绝，避免无界缓冲。"""
+    if not content_length:
+        return False
+    try:
+        declared = int(content_length)
+    except ValueError:
+        return False
+    return declared > limit
 
 
 def allow_alert(tenant: str) -> bool:
@@ -55,6 +69,11 @@ async def ingest_alert(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     settings = get_settings()
+    if _declared_too_large(
+        request.headers.get("content-length"),
+        settings.webhook_max_body_bytes,
+    ):
+        raise HTTPException(status_code=413, detail="webhook body too large")
     body = await request.body()
     if len(body) > settings.webhook_max_body_bytes:
         raise HTTPException(status_code=413, detail="webhook body too large")
@@ -136,7 +155,7 @@ async def ingest_alert(
             await enqueue_job(
                 "deliver_notification",
                 delivery_id,
-                job_id=f"notify:{delivery_id}",
+                job_id=notification_job_id(delivery_id, 0),
             )
         except Exception:
             logger.warning(

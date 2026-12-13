@@ -19,7 +19,10 @@ from logagent.api.queue import enqueue_job
 from logagent.config import get_settings
 from logagent.incidents.lifecycle import InvalidTransition, transition_incident
 from logagent.models.alert import IncidentStatus
-from logagent.notifications.service import NotificationService
+from logagent.notifications.service import (
+    NotificationService,
+    notification_job_id,
+)
 from logagent.observability.audit import record_audit
 from logagent.storage.db import get_db
 from logagent.storage.models import Incident, IncidentEvidence
@@ -168,7 +171,7 @@ async def _apply_transition(
     ).create_for_incident(
         db,
         incident,
-        event="status_changed",
+        event=f"status_changed:{previous.value}->{target.value}",
         text=f"事故状态变更：{previous.value} → {target.value}",
     )
     db.commit()
@@ -178,7 +181,7 @@ async def _apply_transition(
             await enqueue_job(
                 "deliver_notification",
                 delivery_id,
-                job_id=f"notify:{delivery_id}",
+                job_id=notification_job_id(delivery_id, 0),
             )
         except Exception:
             logger.warning(

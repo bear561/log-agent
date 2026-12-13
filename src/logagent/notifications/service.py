@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from logagent.notifications.base import NotificationMessage
 from logagent.notifications.registry import NotificationRegistry
+from logagent.observability.audit import record_audit
 from logagent.observability.metrics import NOTIFICATION_DELIVERIES
 from logagent.storage.db import session_scope
 from logagent.storage.models import Incident, NotificationDelivery
@@ -110,9 +111,14 @@ class NotificationService:
         return delivery_ids
 
 
-def list_due_delivery_ids(
+def notification_job_id(delivery_id: str, attempts: int) -> str:
+    """每次尝试使用不同的 job id，避免 Arq result key 阻塞后续重试。"""
+    return f"notify:{delivery_id}:{attempts}"
+
+
+def list_due_delivery_refs(
     db: Session, *, now: datetime, limit: int = 100
-) -> list[str]:
+) -> list[tuple[str, int]]:
     rows = (
         db.query(NotificationDelivery)
         .filter(
@@ -123,7 +129,18 @@ def list_due_delivery_ids(
         .limit(limit)
         .all()
     )
-    return [row.id for row in rows]
+    return [(row.id, row.attempts) for row in rows]
+
+
+def list_due_delivery_ids(
+    db: Session, *, now: datetime, limit: int = 100
+) -> list[str]:
+    return [
+        delivery_id
+        for delivery_id, _ in list_due_delivery_refs(
+            db, now=now, limit=limit
+        )
+    ]
 
 
 async def deliver_delivery(
@@ -161,6 +178,20 @@ async def deliver_delivery(
                 row.next_attempt_at = now() + timedelta(
                     seconds=min(2**row.attempts, 300)
                 )
+            if status == "dead":
+                record_audit(
+                    db,
+                    tenant_id=row.tenant_id,
+                    actor="worker",
+                    action="notification.dead",
+                    resource_type="notification_delivery",
+                    resource_id=row.id,
+                    detail={
+                        "channel": channel_name,
+                        "attempts": row.attempts,
+                        "last_error": row.last_error,
+                    },
+                )
             db.commit()
         NOTIFICATION_DELIVERIES.labels(channel_name, status).inc()
         return status
@@ -182,4 +213,6 @@ __all__ = [
     "SessionScope",
     "deliver_delivery",
     "list_due_delivery_ids",
+    "list_due_delivery_refs",
+    "notification_job_id",
 ]

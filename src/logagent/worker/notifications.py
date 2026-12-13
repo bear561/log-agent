@@ -15,7 +15,11 @@ import structlog
 
 from logagent.config import get_settings
 from logagent.notifications.registry import build_notification_registry
-from logagent.notifications.service import deliver_delivery, list_due_delivery_ids
+from logagent.notifications.service import (
+    deliver_delivery,
+    list_due_delivery_refs,
+    notification_job_id,
+)
 from logagent.storage.db import session_scope
 from logagent.utils.time import utcnow
 
@@ -36,20 +40,26 @@ async def deliver_notification(ctx: dict[str, Any], delivery_id: str) -> None:
         await registry.aclose()
 
 
-def _due_ids() -> list[str]:
+def _due_refs() -> list[tuple[str, int]]:
     with session_scope() as session:
-        return list_due_delivery_ids(session, now=utcnow())
+        return list_due_delivery_refs(session, now=utcnow())
 
 
 async def retry_pending_notifications(ctx: dict[str, Any]) -> None:
-    """Cron：把到期未投递的记录重新入队，job_id 去重。"""
-    ids = await asyncio.to_thread(_due_ids)
-    for delivery_id in ids:
+    """Cron：把到期未投递的记录重新入队。
+
+    job id 带 attempts，避免上一次完成的 result key（keep_result）
+    阻塞同一投递的重试。
+    """
+    refs = await asyncio.to_thread(_due_refs)
+    for delivery_id, attempts in refs:
         await ctx["redis"].enqueue_job(
-            "deliver_notification", delivery_id, _job_id=f"notify:{delivery_id}"
+            "deliver_notification",
+            delivery_id,
+            _job_id=notification_job_id(delivery_id, attempts),
         )
-    if ids:
-        logger.info("notification.retry_enqueued", count=len(ids))
+    if refs:
+        logger.info("notification.retry_enqueued", count=len(refs))
 
 
 __all__ = ["deliver_notification", "retry_pending_notifications"]

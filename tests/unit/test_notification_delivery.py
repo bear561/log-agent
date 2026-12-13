@@ -14,8 +14,10 @@ from logagent.notifications.service import (
     NotificationService,
     deliver_delivery,
     list_due_delivery_ids,
+    list_due_delivery_refs,
+    notification_job_id,
 )
-from logagent.storage.models import Incident, NotificationDelivery
+from logagent.storage.models import AuditLog, Incident, NotificationDelivery
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -108,6 +110,22 @@ async def test_deliver_success_and_retry_to_dead(
     assert status == "dead"
     with session_factory() as session:
         assert session.get(NotificationDelivery, ids[0]).status == "dead"
+        actions = {row.action for row in session.query(AuditLog)}
+        assert "notification.dead" in actions
+
+
+def test_notification_job_id_changes_each_attempt_and_refs(session_factory):
+    with session_factory() as session:
+        incident = _incident(session)
+        ids = NotificationService(["fake"], now=lambda: NOW).create_for_incident(
+            session, incident, event="incident_created"
+        )
+        session.commit()
+        refs = list_due_delivery_refs(
+            session, now=NOW + timedelta(seconds=1)
+        )
+        assert refs == [(ids[0], 0)]
+    assert notification_job_id("d1", 0) != notification_job_id("d1", 1)
 
 
 async def test_deliver_success_marks_sent(

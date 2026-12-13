@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from logagent.api.app import create_app
 from logagent.api.routes import incidents as incidents_module
 from logagent.storage.db import get_db
-from logagent.storage.models import AuditLog, Incident
+from logagent.storage.models import AuditLog, Incident, NotificationDelivery
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -104,3 +104,6 @@ def test_ack_close_reopen_and_audit(incident_client):
     with incident_client.session_factory() as session:
         actions = [row.action for row in session.query(AuditLog)]
         assert actions.count("incident.status_changed") == 3
+        deliveries = session.query(NotificationDelivery).all()
+        assert len(deliveries) == 3
+        assert len({row.event for row in deliveries}) == 3

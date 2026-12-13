@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from logagent.api.app import create_app
 from logagent.api.routes import alerts as alerts_module
+from logagent.api.routes.alerts import _declared_too_large
 from logagent.config import get_settings
 from logagent.security.signing import compute_signature
 from logagent.storage.db import get_db
@@ -129,6 +130,13 @@ def test_prod_without_secret_fails_closed(alert_client, monkeypatch):
     monkeypatch.setattr(settings, "environment", "prod")
     response = alert_client.post("/v1/alerts/generic", content=b"{}")
     assert response.status_code == 503
+
+
+def test_declared_content_length_is_checked_before_buffering():
+    assert _declared_too_large("11", 10) is True
+    assert _declared_too_large("10", 10) is False
+    assert _declared_too_large("not-a-number", 10) is False
+    assert _declared_too_large(None, 10) is False
 
 
 def test_oversized_body_and_invalid_provider(alert_client, monkeypatch):
