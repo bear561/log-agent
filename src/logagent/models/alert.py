@@ -22,6 +22,16 @@ class AlertDecision(StrEnum):
     REPLAY = "replay"
 
 
+class IncidentStatus(StrEnum):
+    """事故生命周期状态。"""
+
+    OPEN = "open"
+    ANALYZING = "analyzing"
+    ANALYZED = "analyzed"
+    ACKNOWLEDGED = "acknowledged"
+    CLOSED = "closed"
+
+
 class IngestOutcome(BaseModel):
     """一条告警入库后的可见结果。"""
 
@@ -41,4 +51,9 @@ class IngestBatchResult(BaseModel):
     delivery_ids: list[str] = Field(default_factory=list, exclude=True)
 
 
-__all__ = ["AlertDecision", "IngestBatchResult", "IngestOutcome"]
+__all__ = [
+    "AlertDecision",
+    "IncidentStatus",
+    "IngestBatchResult",
+    "IngestOutcome",
+]
