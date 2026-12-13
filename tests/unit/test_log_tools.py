@@ -27,7 +27,9 @@ NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 def ctx() -> ToolContext:
     settings = Settings(_env_file=None, environment="test")
     registry = SourceRegistry([FakeSource(now=NOW)])
-    return ToolContext(tenant_id="t1", registry=registry, settings=settings)
+    return ToolContext(
+        tenant_id="t1", registry=registry, settings=settings, now=lambda: NOW
+    )
 
 
 @pytest.fixture
