@@ -36,6 +36,11 @@ BUDGET_EXCEEDED = Counter(
     "Analysis runs that hit a budget limit",
     ["tenant_id"],
 )
+NOTIFICATION_DELIVERIES = Counter(
+    "logagent_notification_deliveries_total",
+    "Notification delivery attempts by channel and final status",
+    ["channel", "status"],
+)
 
 
 def prometheus_asgi_app():
@@ -48,5 +53,6 @@ __all__ = [
     "HTTP_LATENCY",
     "HTTP_REQUESTS",
     "LOG_SOURCE_QUERIES",
+    "NOTIFICATION_DELIVERIES",
     "prometheus_asgi_app",
 ]
