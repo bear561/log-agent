@@ -150,6 +150,7 @@ def chat(
     # 延迟导入，保证 `logagent --help` 快速返回。
     from uuid import uuid4
 
+    from logagent.catalog.deploy_resolver import catalog_source_router
     from logagent.graph import (
         AgentState,
         BudgetState,
@@ -160,6 +161,7 @@ def chat(
         make_checkpointer,
     )
     from logagent.llm.router import ModelRouter
+    from logagent.storage.db import session_scope
     from logagent.utils.aio import use_selector_event_loop
 
     use_selector_event_loop()
@@ -176,7 +178,13 @@ def chat(
 
     async def run() -> None:
         router = ModelRouter(settings)
-        deps = GraphDeps(router=router, sources=build_registry(settings), settings=settings)
+        deps = GraphDeps(
+            router=router,
+            sources=build_registry(
+                settings, service_router=catalog_source_router(session_scope)
+            ),
+            settings=settings,
+        )
         run_id = str(uuid4())
         state: AgentState = {
             "run_id": run_id,

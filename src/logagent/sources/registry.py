@@ -8,16 +8,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from logagent.sources.base import LogSource
+
+ServiceSourceRouter = Callable[[str, str], list[str] | None]
 
 
 class SourceRegistry:
     """保存已配置的日志源，并按名称或服务解析。"""
 
-    def __init__(self, sources: Iterable[LogSource] = ()) -> None:
+    def __init__(
+        self,
+        sources: Iterable[LogSource] = (),
+        service_router: ServiceSourceRouter | None = None,
+    ) -> None:
         self._sources: dict[str, LogSource] = {}
+        self._service_router = service_router
         for source in sources:
             self.register(source)
 
@@ -39,12 +46,23 @@ class SourceRegistry:
     def names(self) -> list[str]:
         return sorted(self._sources)
 
-    def resolve(self, service: str | None = None) -> list[LogSource]:
+    def resolve(
+        self, service: str | None = None, *, tenant_id: str | None = None
+    ) -> list[LogSource]:
         """按服务解析日志源。
 
-        P3 会接入服务目录；目前所有已注册源都是候选。
+        配置了服务目录路由且服务声明了 log_sources 时，只返回其中已注册的源；
+        无目录条目/未声明/未提供租户时保持现状（全部已注册源都是候选）。
         """
+        if service and tenant_id and self._service_router is not None:
+            declared = self._service_router(tenant_id, service)
+            if declared is not None:
+                return [
+                    self._sources[name]
+                    for name in dict.fromkeys(declared)
+                    if name in self._sources
+                ]
         return self.all()
 
 
-__all__ = ["SourceRegistry"]
+__all__ = ["ServiceSourceRouter", "SourceRegistry"]
