@@ -20,7 +20,13 @@ SERVICE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 ENV_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 COMMIT_PATTERN = re.compile(r"^[0-9a-fA-F]{7,40}$")
 CREDENTIAL_ENV_PATTERN = re.compile(r"^[A-Z_][A-Z0-9_]*$")
-_ALLOWED_URL_PREFIXES = ("https://", "http://", "ssh://", "git@")
+_ALLOWED_URL_PREFIXES = (
+    "https://",
+    "http://",
+    "ssh://",
+    "git@",
+    "file://",
+)
 
 
 class RepoEntry(BaseModel):
