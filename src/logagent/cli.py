@@ -11,18 +11,31 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, timedelta
+from pathlib import Path
 
 import typer
 import uvicorn
 
 from logagent import __version__
+from logagent.catalog.loader import CatalogLoadError
+from logagent.catalog.sync import CatalogSyncService
 from logagent.config import get_settings
+from logagent.llm.redact import redact
 from logagent.models.log import LogEvent, LogQuery
+from logagent.repos.indexer.pipeline import RepoIndexer
+from logagent.repos.services import build_code_services
 from logagent.sources import FakeSource, FileSource, build_registry
 from logagent.sources.base import LogSource
+from logagent.sources.registry import SourceRegistry
+from logagent.storage.db import session_scope
+from logagent.storage.models import Repo
+from logagent.tools.base import ToolContext, ToolRegistry
+from logagent.tools.code_tools import build_code_tools
 from logagent.utils.time import resolve_window, utcnow
 
 app = typer.Typer(no_args_is_help=True, help="logagent 命令行")
+catalog_app = typer.Typer(no_args_is_help=True, help="服务目录管理")
+app.add_typer(catalog_app, name="catalog")
 
 
 def _select_source(
@@ -264,6 +277,144 @@ def _print_progress(event: dict) -> None:
 def version() -> None:
     """显示版本。"""
     typer.echo(f"logagent {__version__} ({utcnow().isoformat()})")
+
+
+@catalog_app.command("sync")
+def catalog_sync(
+    tenant: str | None = typer.Option(
+        None, "--tenant", help="租户 ID（默认 LOGAGENT_DEFAULT_TENANT）"
+    ),
+    catalog_dir: str | None = typer.Option(
+        None, "--catalog-dir", help="服务目录根目录"
+    ),
+) -> None:
+    """从 YAML 目录同步服务目录（按租户子目录）。"""
+    settings = get_settings()
+    effective_tenant = tenant or settings.default_tenant
+    target = catalog_dir or settings.catalog_dir
+    try:
+        with session_scope() as session:
+            report = CatalogSyncService(target).sync(
+                session, tenant_id=effective_tenant
+            )
+    except CatalogLoadError as exc:
+        typer.echo("服务目录校验失败:", err=True)
+        for error in exc.errors:
+            typer.echo(f"  - {error}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        f"catalog synced tenant={effective_tenant} "
+        f"created={report.created} updated={report.updated} "
+        f"deactivated={report.deactivated} "
+        f"repos_upserted={report.repos_upserted}"
+    )
+
+
+@app.command("index-repo")
+def index_repo(
+    repo: str = typer.Argument(..., help="仓库名称或 ID"),
+    commit: str = typer.Argument(..., help="commit sha（7-40 位）"),
+    tenant: str | None = typer.Option(None, "--tenant"),
+) -> None:
+    """同步执行指定仓库 commit 的代码索引。"""
+    settings = get_settings()
+    effective_tenant = tenant or settings.default_tenant
+    try:
+        with session_scope() as session:
+            repo_row = (
+                session.query(Repo)
+                .filter(
+                    Repo.tenant_id == effective_tenant,
+                    (Repo.id == repo) | (Repo.name == repo),
+                )
+                .first()
+            )
+            if repo_row is None:
+                typer.echo(
+                    f"仓库不存在: {repo}（tenant={effective_tenant}）",
+                    err=True,
+                )
+                raise typer.Exit(1)
+            row = RepoIndexer(settings).index(
+                session,
+                tenant_id=effective_tenant,
+                repo_id=repo_row.id,
+                commit=commit,
+            )
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        typer.echo(f"索引失败: {redact(str(exc))[:500]}", err=True)
+        raise typer.Exit(1) from exc
+    indexed_at = (
+        row.indexed_at.isoformat() if row.indexed_at is not None else "-"
+    )
+    typer.echo(
+        f"commit={row.commit} status={row.status} "
+        f"symbols={row.symbol_count} chunks={row.chunk_count} "
+        f"truncated={row.truncated_files} indexed_at={indexed_at}"
+    )
+
+
+@app.command("resolve-stack")
+def resolve_stack(
+    file: Path = typer.Argument(..., help="包含堆栈文本的文件"),
+    service: str = typer.Argument(..., help="服务名"),
+    tenant: str | None = typer.Option(None, "--tenant"),
+    env: str = typer.Option("prod", "--env"),
+    as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
+) -> None:
+    """解析堆栈并定位部署 commit 上的代码（调试/冒烟用）。"""
+    try:
+        raw = file.read_bytes()
+    except OSError as exc:
+        typer.echo(f"读取文件失败: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if len(raw) > 100_000:
+        typer.echo("堆栈文件超过 100KB 上限", err=True)
+        raise typer.Exit(1)
+    text = raw.decode("utf-8", errors="replace")
+    settings = get_settings()
+    effective_tenant = tenant or settings.default_tenant
+    code_services = build_code_services(
+        settings, session_scope_factory=session_scope
+    )
+    ctx = ToolContext(
+        tenant_id=effective_tenant,
+        registry=SourceRegistry(),
+        settings=settings,
+        code=code_services,
+    )
+    result = asyncio.run(
+        ToolRegistry(build_code_tools()).execute(
+            "resolve_stacktrace",
+            {"stacktrace": text, "service": service, "env": env},
+            ctx,
+        )
+    )
+    if as_json:
+        payload = {
+            "ok": result.ok,
+            "degraded": result.degraded,
+            "reason": result.reason,
+            "content": result.content,
+            "evidence": [
+                item.model_dump(mode="json") for item in result.evidence
+            ],
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    typer.echo(
+        f"ok={result.ok} degraded={result.degraded} "
+        f"reason={result.reason or '-'}"
+    )
+    typer.echo(result.content)
+    if result.evidence:
+        typer.echo("证据:")
+        for item in result.evidence:
+            typer.echo(
+                f"  - {item.id} | {item.locator} | {item.excerpt[:120]}"
+            )
 
 
 if __name__ == "__main__":
