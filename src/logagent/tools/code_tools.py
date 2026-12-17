@@ -9,23 +9,32 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from logagent.catalog.deploy_resolver import get_service_entry, resolve_deploy
 from logagent.catalog.models import ServiceEntry
 from logagent.llm.redact import redact
-from logagent.models.code import DeployRef, GrepMatch, StackFrame
+from logagent.models.code import (
+    BlameLine,
+    DeployRef,
+    GrepMatch,
+    PullRequestRef,
+    StackFrame,
+)
 from logagent.models.incident import Evidence, EvidenceKind
 from logagent.observability.metrics import STACKTRACE_PARSES
-from logagent.repos.base import RepoError
-from logagent.repos.indexer.search import build_code_search
+from logagent.repos.base import RepoError, validate_repo_path
+from logagent.repos.indexer.languages import detect_language
+from logagent.repos.indexer.search import _deploy_scope, build_code_search
 from logagent.repos.stacktrace import parse_stacktrace
 from logagent.storage.models import (
     CodeChunk,
@@ -35,7 +44,7 @@ from logagent.storage.models import (
     Service,
 )
 from logagent.tools.base import Tool, ToolContext, ToolResult
-from logagent.utils.time import ensure_utc
+from logagent.utils.time import ensure_utc, parse_time
 
 logger = structlog.get_logger(__name__)
 
@@ -81,6 +90,36 @@ class ReadCodeArgs(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
     start: int = Field(default=1, ge=1)
     end: int | None = Field(default=None, ge=1)
+
+
+class RecentChangesArgs(BaseModel):
+    repo: str = Field(min_length=1, max_length=255)
+    since: str = "24h"
+    until: str = "now"
+    paths: list[str] = Field(default_factory=list, max_length=20)
+
+
+class BlameArgs(BaseModel):
+    repo: str = Field(min_length=1, max_length=255)
+    commit: str = Field(
+        min_length=7, max_length=40, pattern=r"^[0-9a-fA-F]{7,40}$"
+    )
+    path: str = Field(min_length=1, max_length=1024)
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+
+
+class OwnersArgs(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    repo: str | None = None
+    service: str | None = None
+    env: str = Field(default="prod", pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+class RelatedTestsArgs(BaseModel):
+    symbol: str = Field(min_length=1, max_length=512)
+    repo: str | None = None
+    commit: str | None = None
 
 
 # ---- 通用结果与格式 helper ----
@@ -1136,6 +1175,1020 @@ async def _read_code(args: ReadCodeArgs, ctx: ToolContext) -> ToolResult:
     )
 
 
+# ---- recent_changes ----
+
+
+@dataclass
+class _CommitSummary:
+    sha: str
+    author: str
+    authored_at: datetime
+    message: str
+    pull_requests: list[PullRequestRef] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _RecentChangesData:
+    error: str | None = None
+    repo_name: str | None = None
+    repo_id: str | None = None
+    enqueue_commit: str | None = None
+    message: str | None = None
+    commits: list[_CommitSummary] = field(default_factory=list)
+
+
+def _select_ready_deploy(
+    session: Session, tenant_id: str, repo: Repo
+) -> tuple[RepoCommit | None, str | None, bool]:
+    deploy_commits = _deploy_commits_for_repo(session, tenant_id, repo)
+    if not deploy_commits:
+        return None, None, False
+    candidates: list[
+        tuple[tuple[int, str], tuple[int, float, str], RepoCommit, str]
+    ] = []
+    for env, commit in deploy_commits:
+        row = _ready_commit_for(session, tenant_id, repo.id, commit)
+        if row is not None:
+            candidates.append(
+                (_env_priority(env), _indexed_key(row), row, commit)
+            )
+    if not candidates:
+        return None, deploy_commits[0][1], True
+    candidates.sort(key=lambda item: (item[0], -item[1][1]))
+    chosen = candidates[0]
+    return chosen[2], chosen[3], True
+
+
+async def _recent_changes(
+    args: RecentChangesArgs, ctx: ToolContext
+) -> ToolResult:
+    if ctx.code is None:
+        return _no_code(ctx)
+    code = ctx.code
+    now = ctx.now()
+    try:
+        until = parse_time(args.until, now=now, default=now)
+        since = parse_time(args.since, now=now)
+    except ValueError as exc:
+        return ToolResult(ok=False, content=f"时间参数非法: {exc}")
+    if since >= until:
+        return ToolResult(
+            ok=False, content="参数非法: since 必须早于 until"
+        )
+    clipped = False
+    if until - since > timedelta(hours=168):
+        since = until - timedelta(hours=168)
+        clipped = True
+    try:
+        paths = [validate_repo_path(path) for path in args.paths]
+    except RepoError as exc:
+        return ToolResult(ok=False, content=f"路径参数非法: {exc}")
+
+    def work() -> _RecentChangesData:
+        with code.session_scope() as session:
+            repo = _tenant_repo(session, ctx.tenant_id, args.repo)
+            if repo is None:
+                return _RecentChangesData(error="repo_not_found")
+            ready, deploy_commit, has_deploy = _select_ready_deploy(
+                session, ctx.tenant_id, repo
+            )
+            if not has_deploy:
+                return _RecentChangesData(
+                    error="no_deploy_commit",
+                    repo_name=repo.name,
+                    repo_id=repo.id,
+                )
+            if ready is None:
+                return _RecentChangesData(
+                    error="index_not_ready",
+                    repo_name=repo.name,
+                    repo_id=repo.id,
+                    enqueue_commit=deploy_commit,
+                )
+            repo_ref = code.repo_ref(repo)
+            connector = code.connector_for(repo)
+            try:
+                full_sha = connector.resolve_commit(
+                    repo_ref, (deploy_commit or ready.commit).lower()
+                )
+            except Exception as exc:
+                return _RecentChangesData(
+                    error="commit_not_found",
+                    repo_name=repo.name,
+                    message=redact(str(exc))[:300],
+                )
+            try:
+                commits = connector.log(
+                    repo_ref,
+                    full_sha,
+                    since=since,
+                    until=until,
+                    paths=paths or None,
+                )[:20]
+            except Exception as exc:
+                return _RecentChangesData(
+                    error="log_failed",
+                    repo_name=repo.name,
+                    message=redact(str(exc))[:300],
+                )
+            summaries: list[_CommitSummary] = []
+            for index, commit in enumerate(commits):
+                if index < 10:
+                    try:
+                        meta = connector.hosted_meta(repo_ref, commit.sha)
+                    except Exception:
+                        meta = None
+                    if meta is not None and meta.pull_requests:
+                        commit.pull_requests = list(meta.pull_requests)
+                files: list[str] = []
+                if index < 10 and commit.parents:
+                    try:
+                        diffs = connector.diff(
+                            repo_ref, commit.parents[0], commit.sha
+                        )[:10]
+                    except Exception:
+                        diffs = []
+                    files = [
+                        f"{item.change_type} {item.path} "
+                        f"+{item.additions}/-{item.deletions}"
+                        for item in diffs
+                    ]
+                summaries.append(
+                    _CommitSummary(
+                        sha=commit.sha,
+                        author=commit.author,
+                        authored_at=ensure_utc(commit.authored_at),
+                        message=commit.message,
+                        pull_requests=list(commit.pull_requests),
+                        files=files,
+                    )
+                )
+            return _RecentChangesData(
+                repo_name=repo.name, repo_id=repo.id, commits=summaries
+            )
+
+    data = await asyncio.to_thread(work)
+    if data.error == "repo_not_found":
+        return _degraded(
+            "repo_not_found", f"未找到仓库 {args.repo}。"
+        )
+    if data.error == "no_deploy_commit":
+        return _degraded(
+            "no_deploy_commit",
+            f"仓库 {data.repo_name} 无服务目录部署记录，变更查询已降级。",
+        )
+    if data.error == "index_not_ready":
+        if data.enqueue_commit and data.repo_id:
+            await _enqueue_safely(
+                ctx, ctx.tenant_id, data.repo_id, data.enqueue_commit
+            )
+        return _degraded(
+            "index_not_ready",
+            f"仓库 {data.repo_name} 的部署提交尚未索引，变更查询已降级。",
+        )
+    if data.error == "commit_not_found":
+        return _degraded(
+            "commit_not_found",
+            f"无法解析部署 commit: {data.message}",
+        )
+    if data.error == "log_failed":
+        return ToolResult(
+            ok=False, content=f"读取提交历史失败: {data.message}"
+        )
+    if not data.commits:
+        return ToolResult(ok=True, content="时间窗内没有提交。")
+
+    repo_name = data.repo_name or ""
+    query = f"recent_changes:{since.isoformat()}~{until.isoformat()}"
+    evidence: list[Evidence] = []
+    lines: list[str] = []
+    for summary in data.commits:
+        files_text = "; ".join(
+            _display_text(item, 160) for item in summary.files
+        )
+        excerpt = redact(
+            summary.message + ("\n" + files_text if files_text else "")
+        )[:2000]
+        ev = Evidence(
+            id=ctx.new_evidence_id(),
+            kind=EvidenceKind.CODE,
+            source=repo_name,
+            locator=f"{repo_name}@{summary.sha}:log",
+            excerpt=excerpt,
+            query=query,
+        )
+        evidence.append(ev)
+        pieces = [
+            ev.id,
+            summary.sha[:8],
+            _display_text(summary.author, 60),
+            ensure_utc(summary.authored_at).isoformat(),
+            _display_text(summary.message, 200),
+        ]
+        if summary.pull_requests:
+            pr_text = " ".join(
+                f"[PR #{pr.number} {_display_text(pr.title, 60)} "
+                f"{_display_text(pr.url, 120)}]"
+                for pr in summary.pull_requests
+            )
+            pieces.append(pr_text)
+        if summary.files:
+            pieces.append(
+                "files: "
+                + ", ".join(
+                    _display_text(item, 150) for item in summary.files
+                )
+            )
+        lines.append(_display_text(" ".join(pieces), 800))
+    header = (
+        f"{repo_name} 在 {since.isoformat()} ~ {until.isoformat()} "
+        f"共 {len(data.commits)} 个提交"
+    )
+    if clipped:
+        header += "（时间窗已限制为 168 小时）"
+    header += "。"
+    body = "\n".join(lines)[:11_500]
+    return ToolResult(
+        ok=True,
+        content=header + "\n" + _untrusted([body]),
+        evidence=evidence,
+    )
+
+
+# ---- blame ----
+
+
+@dataclass
+class _BlameData:
+    error: str | None = None
+    repo_name: str | None = None
+    full_sha: str | None = None
+    message: str | None = None
+    lines: list[BlameLine] = field(default_factory=list)
+
+
+async def _blame(args: BlameArgs, ctx: ToolContext) -> ToolResult:
+    if ctx.code is None:
+        return _no_code(ctx)
+    code = ctx.code
+    start = args.start_line or 1
+    end = (
+        args.end_line if args.end_line is not None else start + 199
+    )
+    if end < start:
+        return ToolResult(
+            ok=False, content="参数非法: end_line 必须 >= start_line"
+        )
+    clipped = False
+    if end - start + 1 > 200:
+        end = start + 199
+        clipped = True
+
+    def work() -> _BlameData:
+        with code.session_scope() as session:
+            repo = _tenant_repo(session, ctx.tenant_id, args.repo)
+            if repo is None:
+                return _BlameData(error="repo_not_found")
+            repo_ref = code.repo_ref(repo)
+            connector = code.connector_for(repo)
+            try:
+                full_sha = connector.resolve_commit(
+                    repo_ref, args.commit.lower()
+                )
+                lines = connector.blame(
+                    repo_ref, full_sha, args.path, (start, end)
+                )
+            except (RepoError, ValueError) as exc:
+                return _BlameData(
+                    error="read_failed",
+                    repo_name=repo.name,
+                    message=redact(str(exc))[:300],
+                )
+            return _BlameData(
+                repo_name=repo.name, full_sha=full_sha, lines=lines
+            )
+
+    data = await asyncio.to_thread(work)
+    if data.error == "repo_not_found":
+        return _degraded(
+            "repo_not_found", f"未找到仓库 {args.repo}。"
+        )
+    if data.error == "read_failed":
+        return ToolResult(
+            ok=False, content=f"无法读取 blame 数据: {data.message}"
+        )
+    repo_name = data.repo_name or ""
+    full_sha = data.full_sha or ""
+    query = f"blame:{args.path}:{start}-{end}"
+
+    groups: list[list[BlameLine]] = []
+    for line in data.lines:
+        if (
+            groups
+            and groups[-1][0].sha == line.sha
+            and groups[-1][0].author == line.author
+        ):
+            groups[-1].append(line)
+        elif len(groups) < 20:
+            groups.append([line])
+        else:
+            break
+
+    evidence: list[Evidence] = []
+    display_lines: list[str] = []
+    for group in groups:
+        first, last = group[0], group[-1]
+        locator = (
+            f"{repo_name}@{full_sha}:{args.path}:"
+            f"{first.line}-{last.line}"
+        )
+        excerpt = redact(
+            "\n".join(
+                f"{item.line} {item.sha} {item.author} "
+                f"{item.summary} {item.content}"
+                for item in group
+            )
+        )[:2000]
+        ev = Evidence(
+            id=ctx.new_evidence_id(),
+            kind=EvidenceKind.CODE,
+            source=repo_name,
+            locator=locator,
+            excerpt=excerpt,
+            query=query,
+        )
+        evidence.append(ev)
+        for item in group:
+            display_lines.append(
+                f"[{ev.id}] {item.line} {item.sha[:8]} "
+                f"{_display_text(item.author, 60)} "
+                f"{ensure_utc(item.authored_at).strftime('%Y-%m-%d')} "
+                f"{_display_text(item.summary, 200)} | "
+                f"{_display_text(item.content, 200)}"
+            )
+    header = (
+        f"blame {repo_name}@{full_sha[:8]} {args.path}:{start}-{end}，"
+        f"共 {len(data.lines)} 行 / {len(groups)} 组"
+    )
+    if clipped:
+        header += "（已限制为 200 行）"
+    if not display_lines:
+        display_lines.append("(无结果)")
+    return ToolResult(
+        ok=True,
+        content=header + "\n" + _untrusted(display_lines),
+        evidence=evidence,
+    )
+
+
+# ---- owners ----
+
+
+@dataclass
+class _OwnersData:
+    error: str | None = None
+    repo_name: str | None = None
+    commit: str | None = None
+    codeowners_path: str | None = None
+    rule: str | None = None
+    owners: list[str] = field(default_factory=list)
+    source: str | None = None
+
+
+def _path_under_prefix(path: str, prefix: str) -> bool:
+    normalized_prefix = (prefix or "").strip("/")
+    if not normalized_prefix:
+        return True
+    candidate = path.replace("\\", "/").lstrip("/")
+    return candidate == normalized_prefix or candidate.startswith(
+        normalized_prefix + "/"
+    )
+
+
+def _path_language_compatible(
+    repo_language: str | None, detected_language: str | None
+) -> bool:
+    if not repo_language or not detected_language:
+        return True
+    repo_lang = repo_language.lower()
+    detected = detected_language.lower()
+    if repo_lang == detected:
+        return True
+    if detected in ("typescript", "javascript"):
+        return repo_lang in ("node", "typescript", "javascript")
+    return False
+
+
+def _parse_codeowners(text: str) -> list[tuple[str, list[str]]]:
+    rules: list[tuple[str, list[str]]] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        pattern = parts[0]
+        owners = [
+            owner
+            for owner in parts[1:]
+            if owner.startswith("@") or "@" in owner
+        ]
+        if not owners:
+            continue
+        rules.append((pattern, owners))
+    return rules
+
+
+def _codeowners_pattern_matches(pattern: str, path: str) -> bool:
+    normalized_path = path.replace("\\", "/").lstrip("/")
+    normalized_pattern = pattern.strip()
+    if not normalized_path or not normalized_pattern:
+        return False
+    if "/" not in normalized_pattern:
+        return any(
+            fnmatch.fnmatchcase(segment, normalized_pattern)
+            for segment in normalized_path.split("/")
+        )
+    candidate = normalized_pattern.lstrip("/")
+    if candidate.endswith("/"):
+        candidate = candidate.rstrip("/")
+        return (
+            normalized_path == candidate
+            or normalized_path.startswith(candidate + "/")
+            or fnmatch.fnmatchcase(normalized_path, candidate + "/*")
+        )
+    return (
+        fnmatch.fnmatchcase(normalized_path, candidate)
+        or fnmatch.fnmatchcase(normalized_path, candidate + "/*")
+        or normalized_path.startswith(candidate + "/")
+    )
+
+
+def _match_codeowners(
+    rules: list[tuple[str, list[str]]], path: str
+) -> tuple[str, list[str]] | None:
+    matched: tuple[str, list[str]] | None = None
+    for pattern, owners in rules:
+        if _codeowners_pattern_matches(pattern, path):
+            matched = (pattern, owners)
+    return matched
+
+
+async def _owners(args: OwnersArgs, ctx: ToolContext) -> ToolResult:
+    if ctx.code is None:
+        return _no_code(ctx)
+    if args.repo is None and args.service is None:
+        return ToolResult(ok=False, content="需要 repo 或 service 参数")
+    code = ctx.code
+
+    def work() -> _OwnersData:
+        with code.session_scope() as session:
+            service_entry: ServiceEntry | None = None
+            if args.service:
+                service_entry = get_service_entry(
+                    session,
+                    tenant_id=ctx.tenant_id,
+                    service=args.service,
+                )
+                if service_entry is None:
+                    return _OwnersData(error="service_not_found")
+            candidate_repos: list[Repo] = []
+            if args.repo:
+                repo = _tenant_repo(session, ctx.tenant_id, args.repo)
+                if repo is None:
+                    return _OwnersData(error="repo_not_found")
+                candidate_repos.append(repo)
+            elif service_entry is not None:
+                detected = detect_language(args.path)
+                ranked: list[tuple[int, int, int, Any]] = []
+                for index, repo_entry in enumerate(service_entry.repos):
+                    prefix_ok = _path_under_prefix(
+                        args.path, repo_entry.path_prefix
+                    )
+                    language_ok = _path_language_compatible(
+                        repo_entry.language, detected
+                    )
+                    ranked.append(
+                        (
+                            0 if prefix_ok else 1,
+                            0 if language_ok else 1,
+                            index,
+                            repo_entry,
+                        )
+                    )
+                ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+                seen_keys: set[tuple[str, str]] = set()
+                for _, _, _, repo_entry in ranked:
+                    key = (repo_entry.provider, repo_entry.project)
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    repo = (
+                        session.query(Repo)
+                        .filter(
+                            Repo.tenant_id == ctx.tenant_id,
+                            Repo.provider == repo_entry.provider,
+                            Repo.name == repo_entry.project,
+                        )
+                        .first()
+                    )
+                    if repo is None:
+                        continue
+                    candidate_repos.append(repo)
+                    if len(candidate_repos) >= 3:
+                        break
+
+            catalog_owners: list[str] = []
+            if (
+                service_entry is not None
+                and args.service
+                and service_entry.owners
+            ):
+                catalog_owners = list(service_entry.owners)
+            if not catalog_owners and candidate_repos:
+                target = (
+                    candidate_repos[0].provider,
+                    candidate_repos[0].name,
+                )
+                services = (
+                    session.query(Service)
+                    .filter(
+                        Service.tenant_id == ctx.tenant_id,
+                        Service.is_active.is_(True),
+                    )
+                    .all()
+                )
+                for service in services:
+                    try:
+                        entry_obj = ServiceEntry.model_validate(
+                            service.entry
+                        )
+                    except ValidationError:
+                        continue
+                    if any(
+                        repo_entry.provider == target[0]
+                        and repo_entry.project == target[1]
+                        for repo_entry in entry_obj.repos
+                    ):
+                        for owner in entry_obj.owners:
+                            if owner not in catalog_owners:
+                                catalog_owners.append(owner)
+
+            for repo in candidate_repos:
+                deploy_commit: str | None = None
+                if service_entry is not None and any(
+                    repo_entry.provider == repo.provider
+                    and repo_entry.project == repo.name
+                    for repo_entry in service_entry.repos
+                ):
+                    deploy = service_entry.deploys.get(args.env)
+                    if deploy is not None:
+                        deploy_commit = deploy.commit.lower()
+                if deploy_commit is None:
+                    repo_deploys = _deploy_commits_for_repo(
+                        session, ctx.tenant_id, repo
+                    )
+                    if repo_deploys:
+                        deploy_commit = repo_deploys[0][1]
+                ready = (
+                    _ready_commit_for(
+                        session, ctx.tenant_id, repo.id, deploy_commit
+                    )
+                    if deploy_commit
+                    else None
+                )
+                if ready is None:
+                    ready = _latest_ready(
+                        session, ctx.tenant_id, repo.id
+                    )
+                if ready is None:
+                    continue
+                repo_ref = code.repo_ref(repo)
+                connector = code.connector_for(repo)
+                for codeowners_path in (
+                    ".github/CODEOWNERS",
+                    "CODEOWNERS",
+                    "docs/CODEOWNERS",
+                ):
+                    try:
+                        text = connector.read_file(
+                            repo_ref, ready.commit, codeowners_path
+                        )
+                    except (RepoError, ValueError):
+                        continue
+                    rules = _parse_codeowners(text)
+                    matched = _match_codeowners(rules, args.path)
+                    if matched is not None:
+                        pattern, owners = matched
+                        return _OwnersData(
+                            repo_name=repo.name,
+                            commit=ready.commit,
+                            codeowners_path=codeowners_path,
+                            rule=pattern,
+                            owners=owners,
+                            source="codeowners",
+                        )
+                    break
+
+            if catalog_owners:
+                return _OwnersData(
+                    repo_name=(
+                        candidate_repos[0].name
+                        if candidate_repos
+                        else None
+                    ),
+                    owners=catalog_owners,
+                    source="catalog",
+                )
+            return _OwnersData(source="none")
+
+    data = await asyncio.to_thread(work)
+    if data.error == "repo_not_found":
+        return _degraded(
+            "repo_not_found", f"未找到仓库 {args.repo}。"
+        )
+    if data.error == "service_not_found":
+        return _degraded(
+            "service_not_found", f"未找到服务 {args.service}。"
+        )
+    if data.source == "codeowners":
+        repo_name = data.repo_name or ""
+        commit = data.commit or ""
+        excerpt = redact(
+            f"{data.rule}: {' '.join(data.owners)}"
+        )[:500]
+        ev = Evidence(
+            id=ctx.new_evidence_id(),
+            kind=EvidenceKind.CODE,
+            source=repo_name,
+            locator=(
+                f"{repo_name}@{commit}:{data.codeowners_path}"
+            ),
+            excerpt=excerpt,
+            query=f"owners:{args.path}",
+        )
+        content = (
+            f"owners（CODEOWNERS）: {args.path} → "
+            f"{', '.join(data.owners)} @ {repo_name}@{commit[:8]}"
+            f"（{data.codeowners_path}）\n"
+            + _untrusted(
+                [f"{ev.id} | {data.rule}: {' '.join(data.owners)}"]
+            )
+        )
+        return ToolResult(ok=True, content=content, evidence=[ev])
+    if data.source == "catalog":
+        return ToolResult(
+            ok=True,
+            content=(
+                f"owners（来自服务目录）: {args.path} → "
+                f"{', '.join(data.owners)}"
+            ),
+        )
+    return ToolResult(ok=True, content="未找到 owners 信息。")
+
+
+# ---- related_tests ----
+
+
+@dataclass
+class _RelatedTestCandidate:
+    repo_name: str
+    repo_id: str
+    commit: str
+    path: str
+    line: int
+    symbol: str | None
+    excerpt: str
+
+
+@dataclass
+class _RelatedTestsData:
+    error: str | None = None
+    repo_name: str | None = None
+    repo_id: str | None = None
+    enqueue_commit: str | None = None
+    message: str | None = None
+    candidates: list[_RelatedTestCandidate] = field(
+        default_factory=list
+    )
+
+
+def _is_test_path(path: str) -> bool:
+    normalized = path.replace("\\", "/")
+    parts = normalized.split("/")
+    directories = parts[:-1]
+    filename = parts[-1] if parts else ""
+    if any(directory in ("test", "tests") for directory in directories):
+        return True
+    patterns = (
+        "test_*",
+        "*_test.*",
+        "*_tests.*",
+        "*.test.*",
+        "*.spec.*",
+        "*Test.*",
+        "*Tests.*",
+    )
+    return any(
+        fnmatch.fnmatchcase(filename, pattern)
+        for pattern in patterns
+    )
+
+
+async def _related_tests(
+    args: RelatedTestsArgs, ctx: ToolContext
+) -> ToolResult:
+    if ctx.code is None:
+        return _no_code(ctx)
+    if args.commit and not args.repo:
+        return _degraded(
+            "invalid_arguments", "commit 需要配合 repo 参数。"
+        )
+    code = ctx.code
+    short = args.symbol.rsplit(".", 1)[-1]
+    short_lower = short.lower()
+
+    def work() -> _RelatedTestsData:
+        with code.session_scope() as session:
+            scope: list[tuple[str, str, str]] = []
+            if args.repo:
+                repo = _tenant_repo(session, ctx.tenant_id, args.repo)
+                if repo is None:
+                    return _RelatedTestsData(error="repo_not_found")
+                if args.commit:
+                    ready = _find_ready_matching(
+                        session,
+                        ctx.tenant_id,
+                        repo.id,
+                        args.commit,
+                    )
+                    if ready is None:
+                        target = args.commit.lower()
+                        enqueue_commit = (
+                            target
+                            if _COMMIT_HEX_RE.match(target)
+                            else None
+                        )
+                        return _RelatedTestsData(
+                            error="index_not_ready",
+                            repo_name=repo.name,
+                            repo_id=repo.id,
+                            enqueue_commit=enqueue_commit,
+                        )
+                    scope = [(repo.id, ready.commit, "")]
+                else:
+                    deploy_commits = _deploy_commits_for_repo(
+                        session, ctx.tenant_id, repo
+                    )
+                    if not deploy_commits:
+                        return _RelatedTestsData(
+                            error="no_deploy_commit",
+                            repo_name=repo.name,
+                            repo_id=repo.id,
+                        )
+                    ready_rows: dict[str, RepoCommit] = {}
+                    for _env, commit in deploy_commits:
+                        row = _ready_commit_for(
+                            session, ctx.tenant_id, repo.id, commit
+                        )
+                        if row is not None:
+                            ready_rows[row.commit] = row
+                    if not ready_rows:
+                        return _RelatedTestsData(
+                            error="index_not_ready",
+                            repo_name=repo.name,
+                            repo_id=repo.id,
+                            enqueue_commit=deploy_commits[0][1],
+                        )
+                    ordered_rows = sorted(
+                        ready_rows.values(),
+                        key=_indexed_key,
+                        reverse=True,
+                    )
+                    scope = [
+                        (repo.id, row.commit, "")
+                        for row in ordered_rows
+                    ]
+            else:
+                scope, has_deploy = _deploy_scope(
+                    session, ctx.tenant_id
+                )
+                if not has_deploy:
+                    return _RelatedTestsData(
+                        error="no_catalog_deploys"
+                    )
+                if not scope:
+                    return _RelatedTestsData(
+                        error="no_indexed_deploy_commits"
+                    )
+
+            symbol_filter = or_(
+                *[
+                    and_(
+                        CodeSymbol.repo_id == repo_id,
+                        CodeSymbol.commit == commit,
+                    )
+                    for repo_id, commit, _env in scope
+                ]
+            )
+            chunk_filter = or_(
+                *[
+                    and_(
+                        CodeChunk.repo_id == repo_id,
+                        CodeChunk.commit == commit,
+                    )
+                    for repo_id, commit, _env in scope
+                ]
+            )
+            candidates: list[
+                tuple[str, str, str, int, str | None, str]
+            ] = []
+            seen: set[tuple[str, str, str]] = set()
+            symbol_rows = (
+                session.query(CodeSymbol)
+                .filter(
+                    CodeSymbol.tenant_id == ctx.tenant_id,
+                    symbol_filter,
+                )
+                .order_by(
+                    CodeSymbol.repo_id,
+                    CodeSymbol.commit,
+                    CodeSymbol.path,
+                    CodeSymbol.start_line,
+                )
+                .all()
+            )
+            for sym in symbol_rows:
+                if len(candidates) >= 50:
+                    break
+                if not _is_test_path(sym.path):
+                    continue
+                if (
+                    short_lower not in sym.path.lower()
+                    and short_lower not in sym.symbol.lower()
+                ):
+                    continue
+                key = (
+                    sym.repo_id,
+                    sym.path,
+                    sym.symbol or f"line:{sym.start_line}",
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                text = sym.signature + (
+                    "\n" + sym.doc if sym.doc else ""
+                )
+                candidates.append(
+                    (
+                        sym.repo_id,
+                        sym.commit,
+                        sym.path,
+                        sym.start_line,
+                        sym.symbol,
+                        redact(text)[:1200],
+                    )
+                )
+            if len(candidates) < 50:
+                chunk_rows = (
+                    session.query(CodeChunk)
+                    .filter(
+                        CodeChunk.tenant_id == ctx.tenant_id,
+                        chunk_filter,
+                    )
+                    .order_by(
+                        CodeChunk.repo_id,
+                        CodeChunk.commit,
+                        CodeChunk.path,
+                        CodeChunk.start_line,
+                    )
+                    .all()
+                )
+                for chunk in chunk_rows:
+                    if len(candidates) >= 50:
+                        break
+                    if not _is_test_path(chunk.path):
+                        continue
+                    if (
+                        short_lower not in chunk.path.lower()
+                        and short_lower
+                        not in (chunk.symbol or "").lower()
+                    ):
+                        continue
+                    key = (
+                        chunk.repo_id,
+                        chunk.path,
+                        chunk.symbol or f"line:{chunk.start_line}",
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append(
+                        (
+                            chunk.repo_id,
+                            chunk.commit,
+                            chunk.path,
+                            chunk.start_line,
+                            chunk.symbol,
+                            redact(chunk.content)[:1200],
+                        )
+                    )
+            repo_ids = {item[0] for item in candidates}
+            names: dict[str, str] = {}
+            if repo_ids:
+                rows = (
+                    session.query(Repo)
+                    .filter(
+                        Repo.tenant_id == ctx.tenant_id,
+                        Repo.id.in_(repo_ids),
+                    )
+                    .all()
+                )
+                names = {row.id: row.name for row in rows}
+            result = [
+                _RelatedTestCandidate(
+                    repo_name=names.get(repo_id, repo_id),
+                    repo_id=repo_id,
+                    commit=commit,
+                    path=path,
+                    line=line,
+                    symbol=symbol,
+                    excerpt=excerpt,
+                )
+                for (
+                    repo_id,
+                    commit,
+                    path,
+                    line,
+                    symbol,
+                    excerpt,
+                ) in candidates[:10]
+            ]
+            return _RelatedTestsData(candidates=result)
+
+    data = await asyncio.to_thread(work)
+    if data.error:
+        if data.error == "index_not_ready":
+            if data.enqueue_commit and data.repo_id:
+                await _enqueue_safely(
+                    ctx, ctx.tenant_id, data.repo_id, data.enqueue_commit
+                )
+            return _degraded(
+                "index_not_ready",
+                f"仓库 {data.repo_name} 的部署提交尚未索引，候选测试检索已降级。",
+            )
+        messages = {
+            "repo_not_found": f"未找到仓库 {args.repo}。",
+            "no_deploy_commit": (
+                f"仓库 {data.repo_name} 无服务目录部署记录。"
+            ),
+            "no_catalog_deploys": "服务目录无部署记录。",
+            "no_indexed_deploy_commits": "部署 commit 尚未索引。",
+            "invalid_arguments": "commit 需要配合 repo 参数。",
+        }
+        return _degraded(
+            data.error, messages.get(data.error, data.error)
+        )
+    if not data.candidates:
+        return ToolResult(
+            ok=True,
+            content="未找到候选测试（启发式）；可尝试 code_search。",
+        )
+    evidence: list[Evidence] = []
+    lines: list[str] = []
+    for candidate in data.candidates:
+        ev = Evidence(
+            id=ctx.new_evidence_id(),
+            kind=EvidenceKind.CODE,
+            source=candidate.repo_name,
+            locator=(
+                f"{candidate.repo_name}@{candidate.commit}:"
+                f"{candidate.path}:{candidate.line}"
+            ),
+            excerpt=candidate.excerpt,
+            query=f"related_tests:{args.symbol}",
+        )
+        evidence.append(ev)
+        symbol_text = (
+            f" {candidate.symbol}" if candidate.symbol else ""
+        )
+        lines.append(
+            f"[heuristic] {ev.id} | {candidate.repo_name}@"
+            f"{candidate.commit[:8]} {candidate.path}:"
+            f"{candidate.line}{symbol_text} | 启发式结果，供人工验证"
+        )
+    return ToolResult(
+        ok=True,
+        content=(
+            f"启发式找到 {len(evidence)} 个候选测试（供人工验证）：\n"
+            + _untrusted(lines)
+        ),
+        evidence=evidence,
+    )
+
+
 def build_core_code_tools() -> list[Tool]:
     return [
         Tool(
@@ -1175,12 +2228,57 @@ def build_core_code_tools() -> list[Tool]:
     ]
 
 
+def build_code_tools() -> list[Tool]:
+    core = build_core_code_tools()
+    return [
+        *core,
+        Tool(
+            name="recent_changes",
+            description=(
+                "查看部署 commit 关联时间窗内的提交与文件 diff（只读）。"
+                "托管平台会附带 PR 元数据；时间窗上限 168 小时。"
+            ),
+            handler=_recent_changes,
+            args_model=RecentChangesArgs,
+        ),
+        Tool(
+            name="blame",
+            description=(
+                "按行范围查看文件最近改动人与提交（只读，最多 200 行）。"
+            ),
+            handler=_blame,
+            args_model=BlameArgs,
+        ),
+        Tool(
+            name="owners",
+            description=(
+                "解析仓库 CODEOWNERS 获取路径负责人，未命中时回退服务目录 owners（只读）。"
+            ),
+            handler=_owners,
+            args_model=OwnersArgs,
+        ),
+        Tool(
+            name="related_tests",
+            description=(
+                "按符号名与测试文件命名启发式查找相关测试（只读，供人工验证）。"
+            ),
+            handler=_related_tests,
+            args_model=RelatedTestsArgs,
+        ),
+    ]
+
+
 __all__ = [
+    "BlameArgs",
     "CodeSearchArgs",
+    "OwnersArgs",
     "ReadCodeArgs",
+    "RecentChangesArgs",
+    "RelatedTestsArgs",
     "ResolveStacktraceArgs",
     "SymbolLookupArgs",
     "UNTRUSTED_CLOSE",
     "UNTRUSTED_OPEN",
+    "build_code_tools",
     "build_core_code_tools",
 ]
