@@ -1,0 +1,29 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/repos/stacktrace/__init__.py
+@Time    : 2026-12-15
+@Author  : Xiong Jie
+@Desc    : 堆栈解析包入口：四语言解析器、注册表与解析函数
+"""
+
+from logagent.repos.stacktrace.base import StacktraceParser
+from logagent.repos.stacktrace.go import GoParser
+from logagent.repos.stacktrace.java import JavaParser
+from logagent.repos.stacktrace.node import NodeParser
+from logagent.repos.stacktrace.python import PythonParser
+from logagent.repos.stacktrace.registry import (
+    StacktraceRegistry,
+    default_registry,
+    parse_stacktrace,
+)
+
+__all__ = [
+    "GoParser",
+    "JavaParser",
+    "NodeParser",
+    "PythonParser",
+    "StacktraceParser",
+    "StacktraceRegistry",
+    "default_registry",
+    "parse_stacktrace",
+]
