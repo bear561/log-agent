@@ -13,7 +13,16 @@ import time
 from fastapi import FastAPI, Request, Response
 
 from logagent import __version__
-from logagent.api.routes import alerts, audit, chat, health, incidents, sources
+from logagent.api.routes import (
+    alerts,
+    audit,
+    catalog,
+    chat,
+    health,
+    incidents,
+    repos,
+    sources,
+)
 from logagent.config import get_settings
 from logagent.observability.logging import configure_logging
 from logagent.observability.metrics import (
@@ -57,6 +66,8 @@ def create_app() -> FastAPI:
     app.include_router(alerts.router)
     app.include_router(incidents.router)
     app.include_router(audit.router)
+    app.include_router(catalog.router)
+    app.include_router(repos.router)
     app.include_router(chat.router)
     app.mount("/metrics", prometheus_asgi_app())
 
