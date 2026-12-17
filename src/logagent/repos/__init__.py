@@ -18,15 +18,25 @@ from logagent.repos.base import (
     validate_repo_path,
 )
 from logagent.repos.generic_git import GenericGitConnector
+from logagent.repos.github import GitHubConnector
+from logagent.repos.gitlab import GitLabConnector
+from logagent.repos.registry import (
+    RepoConnectorRegistry,
+    build_connector_registry,
+)
 
 __all__ = [
     "CommitNotFound",
     "FileNotFoundInRepo",
     "GenericGitConnector",
     "GitCommandError",
+    "GitHubConnector",
+    "GitLabConnector",
     "InvalidRepoPath",
     "RepoConnector",
+    "RepoConnectorRegistry",
     "RepoError",
+    "build_connector_registry",
     "scrub_secrets",
     "scrub_token_variants",
     "validate_repo_path",
