@@ -330,7 +330,7 @@ uv run logagent resolve-stack ./stack.txt payment-api --tenant default --json
 - 所有业务表与查询强制 `tenant_id` 过滤，跨租户返回 404 / 空结果。
 - Postgres 全文检索依赖 `alembic upgrade head` 创建 `0003_code_intel`（含 `content_tsv` 生成列与 GIN 索引）；Docker 环境冒烟：`uv run python scripts/smoke_p3.py`。
 - **代码工具尚未接入聊天图**：当前 `GraphDeps.tool_registry()` 仍只含日志工具，聊天行为不变；P4 的 `code_analyst` 子图统一接线。
-- `code_search recall@10（smoke_p3）: <待 Task 13 填入>`
+- `code_search recall@10（smoke_p3）: 24/24 = 1.000`（门禁阈值 ≥ 0.7；语料为 3 仓库 × 4 语言 × 24 条查询，Postgres FTS 实测）
 
 ### HTTP API
 
