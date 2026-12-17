@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from logagent.utils.time import ensure_utc
 
@@ -51,12 +51,6 @@ class RepoEntry(BaseModel):
         if not CREDENTIAL_ENV_PATTERN.match(value):
             raise ValueError("credential_env 必须是环境变量名（大写字母、数字、下划线）")
         return value
-
-    @model_validator(mode="after")
-    def _validate_url(self) -> RepoEntry:
-        # 构造期即可解析 URL，确保目录加载阶段就拒绝非法条目
-        self.resolved_url()
-        return self
 
     def resolved_url(self) -> str:
         if self.url and self.url.strip():

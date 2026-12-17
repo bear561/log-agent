@@ -77,6 +77,15 @@ def load_catalog_dir(catalog_dir: Path, tenant_id: str) -> list[ServiceEntry]:
         except ValidationError as exc:
             errors.append(f"{rel}: {_format_validation_error(exc)}")
             continue
+        repo_url_errors: list[str] = []
+        for index, repo_entry in enumerate(entry.repos):
+            try:
+                repo_entry.resolved_url()
+            except ValueError as exc:
+                repo_url_errors.append(f"repos.{index}.url: {exc}")
+        if repo_url_errors:
+            errors.append(f"{rel}: " + "; ".join(repo_url_errors))
+            continue
         if entry.service in seen:
             errors.append(
                 f"{rel}: 服务 '{entry.service}' 重复（已定义于 {seen[entry.service]}）"
