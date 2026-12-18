@@ -19,7 +19,7 @@ from logagent.models.incident import Evidence, EvidenceKind
 from logagent.models.log import LogEvent, LogQuery
 from logagent.sources.base import LogSource
 from logagent.tools.base import Tool, ToolContext, ToolResult
-from logagent.utils.time import parse_time, utcnow
+from logagent.utils.time import parse_time
 
 UNTRUSTED_OPEN = "<untrusted_log_data>"
 UNTRUSTED_CLOSE = "</untrusted_log_data>"
@@ -57,7 +57,7 @@ def _build_query(
     args: LogSearchArgs | LogAggregateArgs, ctx: ToolContext, limit: int
 ) -> tuple[LogQuery, list[str]]:
     notes: list[str] = []
-    now = utcnow()
+    now = ctx.now()
     start = parse_time(args.start, now=now)
     end = parse_time(args.end, now=now, default=now)
     max_window = timedelta(hours=ctx.settings.max_query_hours)

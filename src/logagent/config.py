@@ -11,6 +11,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -66,6 +67,21 @@ class Settings(BaseSettings):
     checkpointer: Literal["postgres", "memory"] = "postgres"
     run_event_ttl_seconds: int = 3600
     worker_job_timeout_seconds: int = 600
+
+    # P2 告警闭环
+    webhook_secret: str | None = None
+    webhook_signature_tolerance_seconds: int = 300
+    webhook_max_body_bytes: int = 1_048_576
+    alert_dedupe_window_minutes: int = 30
+    alert_storm_threshold: int = 20
+    alert_max_per_payload: int = 100
+    alert_rate_limit_per_minute: int = 600
+    alert_rate_limit_burst: int = 100
+    notification_channels: list[str] = Field(default_factory=lambda: ["log"])
+    notify_webhook_url: str | None = None
+    notify_webhook_secret: str | None = None
+    notification_timeout_seconds: float = 10.0
+    notification_max_attempts: int = 5
 
     # 可观测性
     otel_enabled: bool = False

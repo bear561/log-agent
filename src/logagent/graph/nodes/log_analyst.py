@@ -33,6 +33,7 @@ def make_log_analyst_node(deps: GraphDeps):
             tenant_id=state.get("tenant_id", ""),
             registry=deps.sources,
             settings=deps.settings,
+            now=deps.now,
         )
         plan = state.get("plan")
         context = {

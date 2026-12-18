@@ -8,22 +8,26 @@
 
 from logagent.storage.models import (
     AgentRun,
+    AlertEvent,
     AuditLog,
     Base,
     ChangeEvent,
     Incident,
     IncidentEvidence,
     LogCluster,
+    NotificationDelivery,
     Tenant,
 )
 
 __all__ = [
     "AgentRun",
+    "AlertEvent",
     "AuditLog",
     "Base",
     "ChangeEvent",
     "Incident",
     "IncidentEvidence",
     "LogCluster",
+    "NotificationDelivery",
     "Tenant",
 ]

@@ -62,6 +62,8 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC"]
+# 项目约定每个文件保留 UTF-8 头注释（@File/@Time/@Author/@Desc）。
+ignore = ["UP009"]
 
 [tool.ruff.lint.per-file-ignores]
 # FastAPI / Typer 要求在参数默认值中调用依赖。

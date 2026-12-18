@@ -12,6 +12,7 @@ import asyncio
 from typing import Any
 
 import redis.asyncio as aioredis
+from arq import cron
 from arq.connections import RedisSettings
 
 from logagent.config import get_settings
@@ -34,6 +35,10 @@ from logagent.storage.models import AgentRun
 from logagent.utils.aio import use_selector_event_loop
 from logagent.utils.time import utcnow
 from logagent.worker.events import RedisEventSink
+from logagent.worker.notifications import (
+    deliver_notification,
+    retry_pending_notifications,
+)
 
 # 必须在 arq 创建事件循环前执行（Windows 上的 psycopg 异步）。
 use_selector_event_loop()
@@ -167,7 +172,8 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
 class WorkerSettings:
     """Arq 入口：``uv run arq logagent.worker.main.WorkerSettings``。"""
 
-    functions = [run_chat]
+    functions = [run_chat, deliver_notification]
+    cron_jobs = [cron(retry_pending_notifications, second=0)]
     job_timeout = get_settings().worker_job_timeout_seconds
     max_tries = 3
     keep_result = 3600

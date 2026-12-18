@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -17,6 +18,7 @@ from logagent.config import Settings
 from logagent.llm.base import ToolSpec
 from logagent.models.incident import Evidence
 from logagent.sources.registry import SourceRegistry
+from logagent.utils.time import utcnow
 
 
 class ToolResult(BaseModel):
@@ -34,10 +36,12 @@ class ToolContext:
         tenant_id: str,
         registry: SourceRegistry,
         settings: Settings,
+        now: Callable[[], datetime] = utcnow,
     ) -> None:
         self.tenant_id = tenant_id
         self.registry = registry
         self.settings = settings
+        self.now = now
         self._evidence_counter = 0
 
     def new_evidence_id(self) -> str:
