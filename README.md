@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环已完成，下一步进入 P3 代码情报。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报已完成，下一步进入 P3b 向量检索 / P4 代码感知 RCA。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -148,6 +148,13 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_NOTIFY_WEBHOOK_SECRET` | 空 | 出站通知 HMAC 密钥 |
 | `LOGAGENT_NOTIFICATION_TIMEOUT_SECONDS` | `10` | 单次通知超时 |
 | `LOGAGENT_NOTIFICATION_MAX_ATTEMPTS` | `5` | 通知最大尝试次数，超过进入死信 |
+| `LOGAGENT_REPO_CACHE_DIR` | `./data/repos` | bare 仓库缓存根目录（按租户/仓库隔离，只读） |
+| `LOGAGENT_CATALOG_DIR` | `./catalog` | 服务目录 YAML 根目录（按 `<tenant>/*.yaml` 组织） |
+| `LOGAGENT_CODE_INDEX_KEEP_COMMITS` | `5` | 每仓库保留最近 N 个已索引 commit；部署引用项豁免清理 |
+| `LOGAGENT_CODE_INDEX_TIMEOUT_SECONDS` | `300` | 单次代码索引耗时上限，超时置 failed |
+| `LOGAGENT_GIT_TIMEOUT_SECONDS` | `60` | 单次 git CLI 调用超时 |
+| `LOGAGENT_CODE_SEARCH_MAX_LIMIT` | `10` | 代码检索 TopK 上限 |
+| `LOGAGENT_STACKTRACE_MAX_FRAMES` | `20` | 堆栈解析帧数上限 |
 
 ## 使用
 
@@ -256,6 +263,75 @@ curl "http://localhost:8000/v1/audit?action=incident.created&limit=20" \
 
 状态流转：`open → analyzing → analyzed → acknowledged → closed`，`closed → open` 可重开；非法转换返回 409。P2 提供 `ack/close/reopen`，`analyzing/analyzed` 由后续分析阶段驱动。
 
+### 代码情报（P3a）
+
+P3a 交付结构化代码情报：服务目录、Git 连接器（通用 Git + GitHub/GitLab PR/MR 元数据增强）、bare 缓存、tree-sitter 符号与切块、按部署 commit 的全文检索、四语言堆栈解析与 8 个只读代码工具。embedding / pgvector / RRF 混合检索属于 P3b。
+
+**服务目录 YAML**（`LOGAGENT_CATALOG_DIR/<tenant>/<service>.yaml`）：
+
+```yaml
+service: payment-api
+team: payment-platform
+repos:
+  - provider: gitlab            # generic / github / gitlab
+    project: pay/payment-api    # 也是 repos.name 自然键
+    path_prefix: ""             # monorepo 子路径
+    language: java
+    url: ""                     # github/gitlab 可省略用默认地址；generic 必须显式给出
+    credential_env: GITLAB_TOKEN # 只保存环境变量名，不落库 token
+log_sources: [es_prod, loki_prod]   # 声明后该服务日志只路由到这些源
+deploys:
+  prod: { commit: abc1234, deployed_at: 2026-12-15T10:00:00Z, by: ci }
+  staging: { commit: def5678, deployed_at: 2026-12-15T11:00:00Z, by: ci }
+runbook: pay/payment-api/runbook.md
+owners: ["@payment-team"]
+```
+
+`POST /v1/catalog/sync` 按租户加载目录：YAML 是事实来源，`repos[]` 自动 upsert 到 `repos` 表；已从 YAML 移除的服务标记 `is_active=false`（不物理删除）；任一文件非法则整批 400 且不写入。`log_sources` 未声明或无目录条目时保持原有全部日志源候选行为。
+
+**代码管理 API**
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/v1/catalog/services` | GET | 列出服务目录条目（`?include_inactive=true` 含停用） |
+| `/v1/catalog/sync` | POST | 从 YAML 目录同步服务目录（写 `catalog.synced` 审计） |
+| `/v1/catalog/services/{name}/deploys/{env}` | PUT | 更新某环境部署 commit（写 `catalog.deploy_updated` 审计） |
+| `/v1/repos` | GET/POST | 列出/注册仓库；响应只含 `credential_env` 变量名，永不回显 token |
+| `/v1/repos/{id}/index` | POST | 触发指定 commit 索引（202，异步入队 `index_repo_commit`） |
+| `/v1/repos/{id}/index/{commit}` | GET | 查询索引状态/错误/符号与切块计数/时间 |
+
+**CLI**
+
+```bash
+uv run logagent catalog sync --tenant default --catalog-dir ./catalog
+uv run logagent index-repo acme/demo <commit> --tenant default
+uv run logagent resolve-stack ./stack.txt payment-api --tenant default --json
+```
+
+**代码工具（8 个只读工具）**
+
+| 工具 | 作用 | 约束/降级 |
+|---|---|---|
+| `resolve_stacktrace` | 解析 Java/Python/Go/Node 堆栈 → 部署 commit 符号与源码片段 | ≤20 帧；未索引/无部署 commit 降级，行号错位标 `version_mismatch` |
+| `code_search` | 基于部署 commit 的全文检索（Postgres FTS / SQLite 降级实现） | TopK ≤10，块 ≤80 行；默认只查部署 commit，不回退 HEAD |
+| `symbol_lookup` | 精确符号定义 + grep 启发式调用方 | 需精确 fqname |
+| `read_code` | 读取指定 commit 文件行范围 | ≤200 行，拒绝路径穿越 |
+| `recent_changes` | 部署 commit 时间窗内提交 + diff + 托管 PR 元数据 | 窗口 ≤168 小时，最多 20 条 |
+| `blame` | 行 blame 按 `(sha, author)` 分组 | ≤200 行 |
+| `owners` | CODEOWNERS（`.github/CODEOWNERS` / `CODEOWNERS` / `docs/CODEOWNERS`） | 未命中回退服务目录 `owners` |
+| `related_tests` | 按符号名/测试文件命名启发式找候选测试 | 结果标注「供人工验证」 |
+
+降级原因（`ToolResult.degraded=true` + `reason`）：`code_not_configured`、`no_deploy_commit`、`no_service_repos`、`index_not_ready`、`version_mismatch`、`stacktrace_unparsed`、`no_catalog_deploys`、`no_indexed_deploy_commits`、`repo_not_found` 等；禁止编造代码位置。
+
+**安全与运行说明**
+
+- token 只能通过 `credential_env` 指定的环境变量提供，不落库、不进 argv/URL、日志/审计/错误消息统一脱敏；仓库缓存为只读 bare 仓库，永不 checkout 或执行仓库代码。
+- 代码内容、注释、CODEOWNERS、commit message、PR 标题均作为不可信数据，工具输出包裹在 `<untrusted_code_data>…</untrusted_code_data>` 内并做 `redact()` 脱敏。
+- 所有业务表与查询强制 `tenant_id` 过滤，跨租户返回 404 / 空结果。
+- Postgres 全文检索依赖 `alembic upgrade head` 创建 `0003_code_intel`（含 `content_tsv` 生成列与 GIN 索引）；Docker 环境冒烟：`uv run python scripts/smoke_p3.py`。
+- **代码工具尚未接入聊天图**：当前 `GraphDeps.tool_registry()` 仍只含日志工具，聊天行为不变；P4 的 `code_analyst` 子图统一接线。
+- `code_search recall@10（smoke_p3）: 24/24 = 1.000`（门禁阈值 ≥ 0.7；语料为 3 仓库 × 4 语言 × 24 条查询，Postgres FTS 实测）
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -274,6 +350,12 @@ curl "http://localhost:8000/v1/audit?action=incident.created&limit=20" \
 | `/v1/incidents/{id}/close` | POST | 关闭事故 |
 | `/v1/incidents/{id}/reopen` | POST | 重开已关闭事故 |
 | `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |
+| `/v1/catalog/services` | GET | 列出服务目录（可选 include_inactive） |
+| `/v1/catalog/sync` | POST | 从 YAML 目录同步服务目录 |
+| `/v1/catalog/services/{name}/deploys/{env}` | PUT | 更新部署 commit |
+| `/v1/repos` | GET/POST | 列出/注册仓库 |
+| `/v1/repos/{id}/index` | POST | 触发代码索引 |
+| `/v1/repos/{id}/index/{commit}` | GET | 查询索引状态 |
 
 租户通过 `X-Tenant-Id` 请求头传递，未提供时使用 `LOGAGENT_DEFAULT_TENANT`（默认 `default`）。
 
@@ -358,7 +440,8 @@ uv run alembic upgrade head
 | P0 | 工程基座、统一模型、Fake/File 日志源、API/CLI、迁移、可观测性 | ✅ 完成 |
 | P1 | LangGraph 编排、检查点、Arq Worker、SSE、预算守卫、LLM 双协议路由、日志工具 | ✅ 完成 |
 | P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | ✅ 完成 |
-| P3 | 服务目录、代码索引（tree-sitter + pgvector）、堆栈解析、代码工具 | 下一步 |
+| P3a | 结构化代码情报：服务目录、连接器、tree-sitter 索引、FTS 检索、堆栈解析、代码工具 | ✅ 完成 |
+| P3b | 向量检索（pgvector + 本地 embedding + RRF 混合检索） | 下一步 |
 | P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 计划中 |
 | P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 计划中 |
 | P6 | K8s 部署、备份恢复、灰度与值班手册 | 计划中 |

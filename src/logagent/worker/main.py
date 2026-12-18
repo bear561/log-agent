@@ -15,6 +15,7 @@ import redis.asyncio as aioredis
 from arq import cron
 from arq.connections import RedisSettings
 
+from logagent.catalog.deploy_resolver import catalog_source_router
 from logagent.config import get_settings
 from logagent.graph import (
     BudgetState,
@@ -35,6 +36,7 @@ from logagent.storage.models import AgentRun
 from logagent.utils.aio import use_selector_event_loop
 from logagent.utils.time import utcnow
 from logagent.worker.events import RedisEventSink
+from logagent.worker.indexing import index_repo_commit
 from logagent.worker.notifications import (
     deliver_notification,
     retry_pending_notifications,
@@ -119,7 +121,13 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
         aioredis.from_url(settings.redis_url), run_id, settings.run_event_ttl_seconds
     )
     router = ModelRouter(settings)
-    deps = GraphDeps(router=router, sources=build_registry(settings), settings=settings)
+    deps = GraphDeps(
+        router=router,
+        sources=build_registry(
+            settings, service_router=catalog_source_router(session_scope)
+        ),
+        settings=settings,
+    )
 
     status = "failed"
     error: str | None = None
@@ -172,7 +180,7 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
 class WorkerSettings:
     """Arq 入口：``uv run arq logagent.worker.main.WorkerSettings``。"""
 
-    functions = [run_chat, deliver_notification]
+    functions = [run_chat, deliver_notification, index_repo_commit]
     cron_jobs = [cron(retry_pending_notifications, second=0)]
     job_timeout = get_settings().worker_job_timeout_seconds
     max_tries = 3

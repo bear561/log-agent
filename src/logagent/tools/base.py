@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -20,11 +20,16 @@ from logagent.models.incident import Evidence
 from logagent.sources.registry import SourceRegistry
 from logagent.utils.time import utcnow
 
+if TYPE_CHECKING:
+    from logagent.repos.services import CodeServices
+
 
 class ToolResult(BaseModel):
     ok: bool = True
     content: str = ""
     evidence: list[Evidence] = Field(default_factory=list)
+    degraded: bool = False
+    reason: str | None = None
 
 
 class ToolContext:
@@ -37,11 +42,13 @@ class ToolContext:
         registry: SourceRegistry,
         settings: Settings,
         now: Callable[[], datetime] = utcnow,
+        code: CodeServices | None = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.registry = registry
         self.settings = settings
         self.now = now
+        self.code = code
         self._evidence_counter = 0
 
     def new_evidence_id(self) -> str:

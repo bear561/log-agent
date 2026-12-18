@@ -83,6 +83,15 @@ class Settings(BaseSettings):
     notification_timeout_seconds: float = 10.0
     notification_max_attempts: int = 5
 
+    # P3a 代码情报
+    repo_cache_dir: str = "./data/repos"
+    catalog_dir: str = "./catalog"
+    code_index_keep_commits: int = 5
+    code_index_timeout_seconds: int = 300
+    git_timeout_seconds: int = 60
+    code_search_max_limit: int = 10
+    stacktrace_max_frames: int = 20
+
     # 可观测性
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"

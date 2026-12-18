@@ -106,7 +106,7 @@ def _event_evidence(
 def _resolve_sources(ctx: ToolContext, name: str | None, service: str | None) -> list[LogSource]:
     if name:
         return [ctx.registry.get(name)]
-    return ctx.registry.resolve(service)
+    return ctx.registry.resolve(service, tenant_id=ctx.tenant_id)
 
 
 async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:

@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from prometheus_client import Counter, Histogram, make_asgi_app
+from prometheus_client import Counter, Gauge, Histogram, make_asgi_app
 
 HTTP_REQUESTS = Counter(
     "logagent_http_requests_total",
@@ -46,6 +46,32 @@ NOTIFICATION_DELIVERIES = Counter(
     "Notification delivery attempts by channel and final status",
     ["channel", "status"],
 )
+CODE_INDEX_JOBS = Counter(
+    "logagent_code_index_jobs_total",
+    "Repo commit indexing jobs",
+    ["status"],
+)
+CODE_INDEX_DURATION = Histogram(
+    "logagent_code_index_duration_seconds",
+    "Repo commit indexing duration",
+    buckets=(0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300),
+)
+CODE_INDEX_LAST_READY_TIMESTAMP = Gauge(
+    "logagent_code_index_last_ready_timestamp_seconds",
+    "Unix timestamp of the latest ready commit per repo (freshness = time() - metric)",
+    ["repo_id"],
+)
+CODE_SEARCH_LATENCY = Histogram(
+    "logagent_code_search_latency_seconds",
+    "Code search latency",
+    ["backend"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5),
+)
+STACKTRACE_PARSES = Counter(
+    "logagent_stacktrace_parse_total",
+    "Stacktrace parse attempts",
+    ["language", "result"],
+)
 
 
 def prometheus_asgi_app():
@@ -56,9 +82,14 @@ __all__ = [
     "ALERT_INGESTION",
     "ANALYSIS_RUNS",
     "BUDGET_EXCEEDED",
+    "CODE_INDEX_DURATION",
+    "CODE_INDEX_JOBS",
+    "CODE_INDEX_LAST_READY_TIMESTAMP",
+    "CODE_SEARCH_LATENCY",
     "HTTP_LATENCY",
     "HTTP_REQUESTS",
     "LOG_SOURCE_QUERIES",
     "NOTIFICATION_DELIVERIES",
+    "STACKTRACE_PARSES",
     "prometheus_asgi_app",
 ]

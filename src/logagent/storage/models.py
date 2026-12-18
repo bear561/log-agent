@@ -269,15 +269,133 @@ class LogCluster(Base, TimestampMixin):
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class Service(Base, TimestampMixin):
+    __tablename__ = "services"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_services_tenant_name"),
+        Index("ix_services_tenant_active", "tenant_id", "is_active"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    entry: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Repo(Base, TimestampMixin):
+    __tablename__ = "repos"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "provider", "name", name="uq_repos_tenant_provider_name"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    credential_env: Mapped[str | None] = mapped_column(String(128))
+    path_prefix: Mapped[str] = mapped_column(
+        String(512), default="", server_default="", nullable=False
+    )
+    default_language: Mapped[str | None] = mapped_column(String(32))
+
+
+class RepoCommit(Base, TimestampMixin):
+    __tablename__ = "repo_commits"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "repo_id", "commit", name="uq_repo_commits_tenant_repo_commit"
+        ),
+        Index("ix_repo_commits_repo_status", "repo_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    repo_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("repos.id", ondelete="CASCADE"), nullable=False
+    )
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), default="pending", server_default="pending", nullable=False
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    symbol_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    chunk_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    truncated_files: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CodeSymbol(Base):
+    __tablename__ = "code_symbols"
+    __table_args__ = (
+        Index("ix_code_symbols_lookup", "tenant_id", "repo_id", "commit", "path"),
+        Index("ix_code_symbols_symbol", "tenant_id", "repo_id", "commit", "symbol"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    repo_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("repos.id", ondelete="CASCADE"), nullable=False
+    )
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    symbol: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    language: Mapped[str] = mapped_column(String(32), nullable=False)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    signature: Mapped[str] = mapped_column(Text, nullable=False)
+    doc: Mapped[str | None] = mapped_column(Text)
+
+
+class CodeChunk(Base):
+    __tablename__ = "code_chunks"
+    __table_args__ = (
+        Index("ix_code_chunks_lookup", "tenant_id", "repo_id", "commit"),
+        Index("ix_code_chunks_path", "tenant_id", "repo_id", "commit", "path"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    repo_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("repos.id", ondelete="CASCADE"), nullable=False
+    )
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    symbol: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(32), nullable=False)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    chunk_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now()
+    )
+
+
 __all__ = [
     "AgentRun",
     "AlertEvent",
     "AuditLog",
     "Base",
     "ChangeEvent",
+    "CodeChunk",
+    "CodeSymbol",
     "Incident",
     "IncidentEvidence",
     "LogCluster",
     "NotificationDelivery",
+    "Repo",
+    "RepoCommit",
+    "Service",
     "Tenant",
 ]
