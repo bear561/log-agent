@@ -11,13 +11,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from logagent.config import Settings
 from logagent.llm.router import ModelRouter
 from logagent.sources.registry import SourceRegistry
 from logagent.tools.base import ToolRegistry
+from logagent.tools.code_tools import build_code_tools
 from logagent.tools.log_tools import build_log_tools
 from logagent.utils.time import utcnow
+
+if TYPE_CHECKING:
+    from logagent.repos.services import CodeServices
 
 
 @dataclass
@@ -28,9 +33,13 @@ class GraphDeps:
     sources: SourceRegistry
     settings: Settings
     now: Callable[[], datetime] = field(default=utcnow)
+    code: CodeServices | None = None
 
     def tool_registry(self) -> ToolRegistry:
         return ToolRegistry(build_log_tools())
+
+    def code_tool_registry(self) -> ToolRegistry:
+        return ToolRegistry(build_code_tools())
 
 
 __all__ = ["GraphDeps"]

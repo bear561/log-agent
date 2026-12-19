@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     code_search_rrf_k: int = 60
     code_search_candidate_limit: int = 50
 
+    # P4 代码感知 RCA
+    critic_max_rounds: int = 1
+    human_review_severity: Literal[
+        "never", "critical", "high", "warning"
+    ] = "critical"
+
     # 可观测性
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"

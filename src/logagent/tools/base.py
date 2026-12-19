@@ -43,17 +43,19 @@ class ToolContext:
         settings: Settings,
         now: Callable[[], datetime] = utcnow,
         code: CodeServices | None = None,
+        evidence_prefix: str = "ev",
     ) -> None:
         self.tenant_id = tenant_id
         self.registry = registry
         self.settings = settings
         self.now = now
         self.code = code
+        self.evidence_prefix = evidence_prefix or "ev"
         self._evidence_counter = 0
 
     def new_evidence_id(self) -> str:
         self._evidence_counter += 1
-        return f"ev-{self._evidence_counter:04d}"
+        return f"{self.evidence_prefix}-{self._evidence_counter:04d}"
 
 
 ArgsModel = type[BaseModel]

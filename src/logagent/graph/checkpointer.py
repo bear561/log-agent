@@ -17,10 +17,18 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from logagent.config import Settings
 from logagent.graph.budget import BudgetState
-from logagent.models.agent import ChatAnswer, InvestigationPlan, NodeError
+from logagent.models.agent import (
+    ChatAnswer,
+    CriticOutput,
+    InvestigationPlan,
+    NodeError,
+    ReportDraft,
+)
 from logagent.models.incident import (
     AlertPayload,
     Confidence,
+    Critique,
+    CritiqueVerdict,
     Evidence,
     EvidenceKind,
     Hypothesis,
@@ -36,14 +44,18 @@ _CHECKPOINT_TYPES = (
     BudgetState,
     InvestigationPlan,
     ChatAnswer,
+    CriticOutput,
     NodeError,
+    ReportDraft,
     AlertPayload,
+    Confidence,
+    Critique,
+    CritiqueVerdict,
     Evidence,
     EvidenceKind,
     IncidentReport,
     Hypothesis,
     HypothesisCategory,
-    Confidence,
     Severity,
     LogQuery,
     LogEvent,
