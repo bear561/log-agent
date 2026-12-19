@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报已完成，下一步进入 P3b 向量检索 / P4 代码感知 RCA。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报、P3b 向量检索与混合检索已完成，下一步进入 P4 代码感知 RCA。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -155,6 +155,21 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_GIT_TIMEOUT_SECONDS` | `60` | 单次 git CLI 调用超时 |
 | `LOGAGENT_CODE_SEARCH_MAX_LIMIT` | `10` | 代码检索 TopK 上限 |
 | `LOGAGENT_STACKTRACE_MAX_FRAMES` | `20` | 堆栈解析帧数上限 |
+| `LOGAGENT_EMBEDDING_PROVIDER` | `none` | `none`（保持 FTS-only）/ `openai_compatible`（TEI、vLLM、OpenAI 兼容 `/embeddings`）/ `hash`（确定性词袋嵌入，仅测试/冒烟） |
+| `LOGAGENT_EMBEDDING_BASE_URL` | 空 | 嵌入端点基础地址，如 `http://localhost:8080/v1`（TEI）或 `http://localhost:8000/v1`（vLLM）；`openai_compatible` 必填 |
+| `LOGAGENT_EMBEDDING_API_KEY` | 空 | 嵌入端点 Bearer key；不落日志/错误 |
+| `LOGAGENT_EMBEDDING_MODEL` | `bge-m3` | 嵌入模型名；同时作为 `code_embeddings.model` 隔离键 |
+| `LOGAGENT_EMBEDDING_DIMENSIONS` | `1024` | 向量维度，必须与模型输出一致（bge-m3 为 1024） |
+| `LOGAGENT_EMBEDDING_TIMEOUT_SECONDS` | `10` | 嵌入请求超时 |
+| `LOGAGENT_EMBEDDING_BATCH_SIZE` | `32` | 索引时每批嵌入的切块数 |
+| `LOGAGENT_EMBEDDING_MAX_CHARS` | `4000` | 送出嵌入前单段文本截断长度（先脱敏后截断） |
+| `LOGAGENT_RERANK_BASE_URL` | 空 | 重排端点基础地址（自动追加 `/rerank`）；设置即启用重排 |
+| `LOGAGENT_RERANK_API_KEY` | 空 | 重排端点 Bearer key |
+| `LOGAGENT_RERANK_MODEL` | 空 | 重排模型名（请求体 `model` 字段，可选） |
+| `LOGAGENT_RERANK_TIMEOUT_SECONDS` | `10` | 重排请求超时 |
+| `LOGAGENT_RERANK_MAX_CANDIDATES` | `20` | 融合后送入重排的候选上限 |
+| `LOGAGENT_CODE_SEARCH_RRF_K` | `60` | RRF 融合常数 k |
+| `LOGAGENT_CODE_SEARCH_CANDIDATE_LIMIT` | `50` | FTS / 向量每路候选上限 |
 
 ## 使用
 
@@ -265,7 +280,7 @@ curl "http://localhost:8000/v1/audit?action=incident.created&limit=20" \
 
 ### 代码情报（P3a）
 
-P3a 交付结构化代码情报：服务目录、Git 连接器（通用 Git + GitHub/GitLab PR/MR 元数据增强）、bare 缓存、tree-sitter 符号与切块、按部署 commit 的全文检索、四语言堆栈解析与 8 个只读代码工具。embedding / pgvector / RRF 混合检索属于 P3b。
+P3a 交付结构化代码情报：服务目录、Git 连接器（通用 Git + GitHub/GitLab PR/MR 元数据增强）、bare 缓存、tree-sitter 符号与切块、按部署 commit 的全文检索、四语言堆栈解析与 8 个只读代码工具。P3b 在其上补齐向量检索、RRF 混合检索与重排（见下节）。
 
 **服务目录 YAML**（`LOGAGENT_CATALOG_DIR/<tenant>/<service>.yaml`）：
 
@@ -332,6 +347,51 @@ uv run logagent resolve-stack ./stack.txt payment-api --tenant default --json
 - **代码工具尚未接入聊天图**：当前 `GraphDeps.tool_registry()` 仍只含日志工具，聊天行为不变；P4 的 `code_analyst` 子图统一接线。
 - `code_search recall@10（smoke_p3）: 24/24 = 1.000`（门禁阈值 ≥ 0.7；语料为 3 仓库 × 4 语言 × 24 条查询，Postgres FTS 实测）
 
+### 混合检索（P3b）
+
+P3b 在 P3a 的按部署 commit 全文检索之上补齐：可插拔 embedding、pgvector 向量检索、RRF 融合与可选 reranker 重排。**默认 `LOGAGENT_EMBEDDING_PROVIDER=none`，行为与 P3a FTS-only 完全一致**；配置后 `code_search` 与堆栈降级关键词检索自动走 `HybridCodeSearch`。
+
+- **存储**：迁移 `0004_code_embeddings` 创建 `code_embeddings` 表（`embedding` 为 pgvector `vector`，按 `chunk_id` 级联、`model` 隔离）与 `repo_commits.embedded_count`；Docker 镜像使用 `pgvector/pgvector:pg16`，升级后执行 `uv run alembic upgrade head`。
+- **索引**：`RepoIndexer` 在切块后分批生成 embedding；embedding 失败或超时只记日志/指标（`code.embedding_failed`、`logagent_code_embedding_jobs_total`），索引仍 `ready` 且 `embedded_count=0`，FTS 可用。重索引/清理旧 commit 会同步替换/删除 embedding。
+- **检索**：FTS 候选 + 向量候选（每路 ≤ `code_search_candidate_limit`）按 `RRF(k=60)` 融合，沿用部署 commit 范围、prod 优先去重、租户隔离与 TopK ≤10；可选 reranker 对前 N 个候选重排。
+
+本地/自托管 embedding 与重排示例（TEI / vLLM）：
+
+```bash
+# 本地 TEI / vLLM 提供 OpenAI 兼容 /embeddings 端点
+export LOGAGENT_EMBEDDING_PROVIDER=openai_compatible
+export LOGAGENT_EMBEDDING_BASE_URL=http://localhost:8080/v1
+export LOGAGENT_EMBEDDING_MODEL=bge-m3
+export LOGAGENT_EMBEDDING_DIMENSIONS=1024
+export LOGAGENT_EMBEDDING_API_KEY=optional-secret      # 可选
+
+# 可选：启用重排（POST {base}/rerank，兼容 TEI 列表与 Cohere results 响应）
+export LOGAGENT_RERANK_BASE_URL=http://localhost:8081
+export LOGAGENT_RERANK_MODEL=bge-reranker-v2-m3
+
+# 无需真实模型时可使用确定性 hash 嵌入（仅开发/测试/冒烟，不代表语义质量）
+export LOGAGENT_EMBEDDING_PROVIDER=hash
+export LOGAGENT_EMBEDDING_DIMENSIONS=256
+```
+
+`GET /v1/repos/{id}/index/{commit}` 返回 `embedded_count`；旧 commit 未生成向量时检索会降级为 FTS 并标注 `embeddings_missing`，重新索引即可回填。
+
+**降级语义**（`CodeSearchResult.degraded=true` + `reason`，`code_search` 工具透传）：
+
+| reason | 场景 | 兜底行为 |
+|---|---|---|
+| `embedding_unavailable` | query embedding 请求失败/维度不符 | 仅 FTS（仍限定部署范围） |
+| `embeddings_missing` | 作用域内无当前 model 的向量 | 仅 FTS（仍限定部署范围） |
+| `rerank_unavailable` | 重排请求失败 | 按 RRF 顺序返回 |
+
+Docker 环境冒烟（需 `pgvector/pgvector:pg16` + `alembic upgrade head`）：
+
+```bash
+uv run python scripts/smoke_p3b.py
+```
+
+检索基线：`smoke_p3` 记录 Postgres FTS recall@10 = **24/24 = 1.000**；`smoke_p3b`（Postgres 16 + pgvector、`hash` 测试嵌入）实测 FTS 与 hybrid recall@10 均为 **24/24 = 1.000**（`code_search` 工具证据 locator 含部署 commit）。
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -368,6 +428,8 @@ log-agent/
 │   ├── graph/             LangGraph 编排：State/预算/节点/检查点
 │   ├── llm/               LLM 抽象：OpenAI 兼容 + Anthropic 双协议路由、脱敏
 │   ├── tools/             Agent 只读工具（日志检索/聚合/字段）
+│   ├── repos/             Git 连接器、堆栈解析、索引器（tree-sitter/切块/embedding/rerank/混合检索）
+│   ├── catalog/           服务目录加载、同步与部署 commit 解析
 │   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
@@ -441,8 +503,8 @@ uv run alembic upgrade head
 | P1 | LangGraph 编排、检查点、Arq Worker、SSE、预算守卫、LLM 双协议路由、日志工具 | ✅ 完成 |
 | P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | ✅ 完成 |
 | P3a | 结构化代码情报：服务目录、连接器、tree-sitter 索引、FTS 检索、堆栈解析、代码工具 | ✅ 完成 |
-| P3b | 向量检索（pgvector + 本地 embedding + RRF 混合检索） | 下一步 |
-| P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 计划中 |
+| P3b | 向量检索（pgvector + 本地 embedding + RRF 混合检索 + reranker） | ✅ 完成 |
+| P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 下一步 |
 | P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 计划中 |
 | P6 | K8s 部署、备份恢复、灰度与值班手册 | 计划中 |
 | P7 | Web 控制台、IM 机器人、更多日志源与语言 | 计划中 |

@@ -92,6 +92,23 @@ class Settings(BaseSettings):
     code_search_max_limit: int = 10
     stacktrace_max_frames: int = 20
 
+    # P3b 向量检索 / RRF 混合检索 / 重排
+    embedding_provider: Literal["none", "openai_compatible", "hash"] = "none"
+    embedding_base_url: str | None = None
+    embedding_api_key: str | None = None
+    embedding_model: str = "bge-m3"
+    embedding_dimensions: int = 1024
+    embedding_timeout_seconds: float = 10.0
+    embedding_batch_size: int = 32
+    embedding_max_chars: int = 4000
+    rerank_base_url: str | None = None
+    rerank_api_key: str | None = None
+    rerank_model: str | None = None
+    rerank_timeout_seconds: float = 10.0
+    rerank_max_candidates: int = 20
+    code_search_rrf_k: int = 60
+    code_search_candidate_limit: int = 50
+
     # 可观测性
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"

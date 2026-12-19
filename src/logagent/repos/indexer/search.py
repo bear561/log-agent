@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import ValidationError
 from sqlalchemy import and_, bindparam, func, or_, select, text
@@ -29,6 +29,11 @@ from logagent.storage.models import (
     RepoCommit,
     Service,
 )
+
+if TYPE_CHECKING:
+    from logagent.config import Settings
+    from logagent.repos.indexer.embedder import EmbeddingProvider
+    from logagent.repos.indexer.rerank import Reranker
 
 MAX_SEARCH_LIMIT = 10
 _CANDIDATE_LIMIT = 200
@@ -238,6 +243,61 @@ def _scope_priority(scope: list[ScopeEntry]) -> dict[tuple[str, str], tuple[int,
     }
 
 
+def _validate_search_args(
+    query: str,
+    repo_id: str | None,
+    commit: str | None,
+    limit: int,
+    *,
+    max_limit: int = MAX_SEARCH_LIMIT,
+) -> tuple[str, int]:
+    stripped = query.strip() if isinstance(query, str) else ""
+    if not stripped:
+        raise ValueError("query 不能为空")
+    if commit and not repo_id:
+        raise ValueError("commit 需要配合 repo_id")
+    ceiling = max(1, min(MAX_SEARCH_LIMIT, max_limit))
+    clamped = max(1, min(int(limit), ceiling))
+    return stripped, clamped
+
+
+def _dedupe_ranked(
+    rows: list[tuple[CodeChunk, float]],
+    *,
+    scope: list[ScopeEntry],
+    collapse_commits: bool,
+    limit: int | None = None,
+) -> list[tuple[CodeChunk, float]]:
+    priorities = _scope_priority(scope)
+    ordered = sorted(
+        rows,
+        key=lambda item: (
+            priorities.get((item[0].repo_id, item[0].commit), (1, "")),
+            -item[1],
+            item[0].path,
+            item[0].start_line,
+        ),
+    )
+    seen: set[tuple[str, ...]] = set()
+    result: list[tuple[CodeChunk, float]] = []
+    for row, score in ordered:
+        key = _dedupe_key(
+            row.repo_id,
+            row.commit,
+            row.path,
+            row.symbol,
+            row.start_line,
+            collapse_commits=collapse_commits,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append((row, score))
+        if limit is not None and len(result) >= limit:
+            break
+    return result
+
+
 class _BaseCodeSearch:
     backend = "base"
     db: Session
@@ -273,14 +333,74 @@ class _BaseCodeSearch:
         repo_id: str | None,
         commit: str | None,
         limit: int,
+        *,
+        max_limit: int = MAX_SEARCH_LIMIT,
     ) -> tuple[str, int]:
-        stripped = query.strip() if isinstance(query, str) else ""
-        if not stripped:
-            raise ValueError("query 不能为空")
-        if commit and not repo_id:
-            raise ValueError("commit 需要配合 repo_id")
-        clamped = max(1, min(int(limit), MAX_SEARCH_LIMIT))
-        return stripped, clamped
+        return _validate_search_args(
+            query, repo_id, commit, limit, max_limit=max_limit
+        )
+
+    def _ranked_chunks(
+        self,
+        tenant_id: str,
+        query: str,
+        scope: list[ScopeEntry],
+        language: str | None,
+        *,
+        top_k: int,
+    ) -> list[tuple[CodeChunk, float]]:
+        raise NotImplementedError
+
+    def _result_from_ranked(
+        self,
+        rows: list[tuple[CodeChunk, float]],
+        *,
+        scope: list[ScopeEntry],
+        collapse_commits: bool,
+        limit: int,
+        degraded: bool = False,
+        reason: str | None = None,
+    ) -> CodeSearchResult:
+        deduped = _dedupe_ranked(
+            rows,
+            scope=scope,
+            collapse_commits=collapse_commits,
+            limit=limit,
+        )
+        return CodeSearchResult(
+            hits=[_to_hit(row, score) for row, score in deduped],
+            degraded=degraded,
+            reason=reason,
+            scoped_commits=[sha for _, sha, _ in scope],
+        )
+
+    def _result_from_scope(
+        self,
+        tenant_id: str,
+        query: str,
+        scope: list[ScopeEntry],
+        collapse_commits: bool,
+        language: str | None,
+        limit: int,
+        *,
+        top_k: int | None = None,
+    ) -> CodeSearchResult:
+        effective_top_k = (
+            top_k if top_k is not None else min(limit * 5, 100)
+        )
+        rows = self._ranked_chunks(
+            tenant_id,
+            query,
+            scope,
+            language,
+            top_k=effective_top_k,
+        )
+        return self._result_from_ranked(
+            rows,
+            scope=scope,
+            collapse_commits=collapse_commits,
+            limit=limit,
+        )
 
     def _search(
         self,
@@ -292,7 +412,22 @@ class _BaseCodeSearch:
         language: str | None,
         limit: int,
     ) -> CodeSearchResult:
-        raise NotImplementedError
+        stripped, clamped = self._validate(
+            query, repo_id, commit, limit
+        )
+        scope, collapse_commits, degraded = _resolve_scope(
+            self.db, tenant_id, repo_id, commit
+        )
+        if degraded is not None:
+            return degraded
+        return self._result_from_scope(
+            tenant_id,
+            stripped,
+            scope,
+            collapse_commits,
+            language,
+            clamped,
+        )
 
 
 class SqliteCodeSearch(_BaseCodeSearch):
@@ -322,27 +457,18 @@ class SqliteCodeSearch(_BaseCodeSearch):
             .replace("_", "\\_")
         )
 
-    def _search(
+    def _ranked_chunks(
         self,
         tenant_id: str,
         query: str,
-        *,
-        repo_id: str | None,
-        commit: str | None,
+        scope: list[ScopeEntry],
         language: str | None,
-        limit: int,
-    ) -> CodeSearchResult:
-        stripped, clamped = self._validate(query, repo_id, commit, limit)
-        scope, collapse_commits, degraded = _resolve_scope(
-            self.db, tenant_id, repo_id, commit
-        )
-        if degraded is not None:
-            return degraded
-        scoped_commits = [sha for _, sha, _ in scope]
-        tokens = self._tokens(stripped)
+        *,
+        top_k: int,
+    ) -> list[tuple[CodeChunk, float]]:
+        tokens = self._tokens(query)
         if not tokens:
-            return CodeSearchResult(hits=[], scoped_commits=scoped_commits)
-
+            return []
         statement = self.db.query(CodeChunk).filter(
             CodeChunk.tenant_id == tenant_id,
             _scope_filter(scope),
@@ -355,49 +481,25 @@ class SqliteCodeSearch(_BaseCodeSearch):
                 func.lower(CodeChunk.content).like(pattern, escape="\\")
             )
         rows = statement.limit(_CANDIDATE_LIMIT).all()
-
-        priorities = _scope_priority(scope)
-        scored: list[tuple[tuple, float, CodeChunk]] = []
+        scored: list[tuple[CodeChunk, float]] = []
         for row in rows:
             lower_content = (row.content or "").lower()
             score = sum(
                 lower_content.count(token) for token in tokens
             ) / (1 + len(row.content) / 1000.0)
-            priority = priorities.get(
-                (row.repo_id, row.commit), (1, "")
-            )
-            scored.append((priority, score, row))
+            scored.append((row, score))
+        priorities = _scope_priority(scope)
         scored.sort(
             key=lambda item: (
-                item[0],
+                priorities.get(
+                    (item[0].repo_id, item[0].commit), (1, "")
+                ),
                 -item[1],
-                item[2].path,
-                item[2].start_line,
+                item[0].path,
+                item[0].start_line,
             )
         )
-        seen: set[tuple[str, ...]] = set()
-        hits: list[ChunkHit] = []
-        for _priority, score, row in scored:
-            key = _dedupe_key(
-                row.repo_id,
-                row.commit,
-                row.path,
-                row.symbol,
-                row.start_line,
-                collapse_commits=collapse_commits,
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            hits.append(_to_hit(row, score))
-            if len(hits) >= clamped:
-                break
-        return CodeSearchResult(
-            hits=hits,
-            degraded=False,
-            reason=None,
-            scoped_commits=scoped_commits,
-        )
+        return scored[: max(1, top_k)]
 
 
 class PostgresCodeSearch(_BaseCodeSearch):
@@ -406,25 +508,16 @@ class PostgresCodeSearch(_BaseCodeSearch):
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def _search(
+    def _ranked_chunks(
         self,
         tenant_id: str,
         query: str,
-        *,
-        repo_id: str | None,
-        commit: str | None,
+        scope: list[ScopeEntry],
         language: str | None,
-        limit: int,
-    ) -> CodeSearchResult:
-        stripped, clamped = self._validate(query, repo_id, commit, limit)
-        scope, collapse_commits, degraded = _resolve_scope(
-            self.db, tenant_id, repo_id, commit
-        )
-        if degraded is not None:
-            return degraded
-        scoped_commits = [sha for _, sha, _ in scope]
-
-        q_param: Any = bindparam("q", stripped)
+        *,
+        top_k: int,
+    ) -> list[tuple[CodeChunk, float]]:
+        q_param: Any = bindparam("q", query)
         match_expr = text(
             "code_chunks.content_tsv @@ plainto_tsquery('simple', :q)"
         ).bindparams(q_param)
@@ -440,51 +533,12 @@ class PostgresCodeSearch(_BaseCodeSearch):
                 match_expr,
             )
             .order_by(rank_expr.desc())
-            .limit(min(clamped * 5, 100))
+            .limit(max(1, top_k))
         )
         if language:
             statement = statement.where(CodeChunk.language == language)
         rows = self.db.execute(statement).all()
-
-        priorities = _scope_priority(scope)
-        ranked: list[tuple[tuple, float, CodeChunk]] = []
-        for row, rank in rows:
-            score = float(rank)
-            priority = priorities.get(
-                (row.repo_id, row.commit), (1, "")
-            )
-            ranked.append((priority, score, row))
-        ranked.sort(
-            key=lambda item: (
-                item[0],
-                -item[1],
-                item[2].path,
-                item[2].start_line,
-            )
-        )
-        seen: set[tuple[str, ...]] = set()
-        hits: list[ChunkHit] = []
-        for _priority, score, row in ranked:
-            key = _dedupe_key(
-                row.repo_id,
-                row.commit,
-                row.path,
-                row.symbol,
-                row.start_line,
-                collapse_commits=collapse_commits,
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            hits.append(_to_hit(row, score))
-            if len(hits) >= clamped:
-                break
-        return CodeSearchResult(
-            hits=hits,
-            degraded=False,
-            reason=None,
-            scoped_commits=scoped_commits,
-        )
+        return [(row, float(rank)) for row, rank in rows]
 
 
 def _to_hit(row: CodeChunk, score: float) -> ChunkHit:
@@ -518,10 +572,43 @@ class CodeSearch(Protocol):
     ) -> CodeSearchResult: ...
 
 
-def build_code_search(db: Session) -> CodeSearch:
+def build_code_search(
+    db: Session,
+    *,
+    settings: Settings | None = None,
+    embedder: EmbeddingProvider | None = None,
+    reranker: Reranker | None = None,
+) -> CodeSearch:
+    from logagent.config import get_settings
+
+    resolved_settings = settings if settings is not None else get_settings()
+    if embedder is None:
+        from logagent.repos.indexer.embedder import (
+            build_embedding_provider,
+        )
+
+        embedder = build_embedding_provider(resolved_settings)
     if db.get_bind().dialect.name == "postgresql":
-        return PostgresCodeSearch(db)
-    return SqliteCodeSearch(db)
+        fts: _BaseCodeSearch = PostgresCodeSearch(db)
+    else:
+        fts = SqliteCodeSearch(db)
+    if embedder is None:
+        return fts
+    from logagent.repos.indexer.hybrid import HybridCodeSearch
+    from logagent.repos.indexer.rerank import build_reranker
+    from logagent.repos.indexer.vector import build_vector_search
+
+    resolved_reranker = (
+        reranker if reranker is not None else build_reranker(resolved_settings)
+    )
+    return HybridCodeSearch(
+        db,
+        fts=fts,
+        vector=build_vector_search(db),
+        embedder=embedder,
+        reranker=resolved_reranker,
+        settings=resolved_settings,
+    )
 
 
 __all__ = [

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections.abc import Callable
@@ -22,6 +23,8 @@ from logagent.config import Settings
 from logagent.llm.redact import redact
 from logagent.models.code import IndexStatus, RepoRef
 from logagent.observability.metrics import (
+    CODE_EMBEDDING_DURATION,
+    CODE_EMBEDDING_JOBS,
     CODE_INDEX_DURATION,
     CODE_INDEX_JOBS,
     CODE_INDEX_LAST_READY_TIMESTAMP,
@@ -34,6 +37,11 @@ from logagent.repos.base import (
     validate_repo_path,
 )
 from logagent.repos.indexer.chunker import chunk_source
+from logagent.repos.indexer.embedder import (
+    EmbeddingError,
+    EmbeddingProvider,
+    build_embedding_provider,
+)
 from logagent.repos.indexer.languages import detect_language
 from logagent.repos.indexer.symbols import (
     MAX_SYMBOLS_PER_FILE,
@@ -45,6 +53,7 @@ from logagent.repos.registry import (
 )
 from logagent.storage.models import (
     CodeChunk,
+    CodeEmbedding,
     CodeSymbol,
     Repo,
     RepoCommit,
@@ -65,6 +74,10 @@ class RepoNotFound(LookupError):
 
 class IndexTimeout(RuntimeError):
     """索引耗时超过 code_index_timeout_seconds。"""
+
+
+class EmbeddingTimeout(RuntimeError):
+    """embedding 阶段耗时超过索引截止时间（仅放弃 embedding，不失败索引）。"""
 
 
 def index_job_id(repo_id: str, commit: str) -> str:
@@ -164,6 +177,11 @@ def prune_old_commits(
     ]
     pruned: list[str] = []
     for row in to_delete:
+        db.query(CodeEmbedding).filter(
+            CodeEmbedding.tenant_id == tenant_id,
+            CodeEmbedding.repo_id == repo_id,
+            CodeEmbedding.commit == row.commit,
+        ).delete(synchronize_session=False)
         db.query(CodeSymbol).filter(
             CodeSymbol.tenant_id == tenant_id,
             CodeSymbol.repo_id == repo_id,
@@ -187,11 +205,17 @@ class RepoIndexer:
         settings: Settings,
         connectors: RepoConnectorRegistry | None = None,
         *,
+        embedder: EmbeddingProvider | None = None,
         clock: Callable[[], datetime] = utcnow,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._settings = settings
         self._connectors = connectors or build_connector_registry(settings)
+        self._embedder = (
+            embedder
+            if embedder is not None
+            else build_embedding_provider(settings)
+        )
         self._clock = clock
         self._monotonic = monotonic
 
@@ -285,10 +309,46 @@ class RepoIndexer:
         ]
         row.symbol_count = 0
         row.chunk_count = 0
+        row.embedded_count = 0
         row.indexed_at = None
         db.commit()
 
     # ---- 采集与写入 ----
+
+    def _embed_chunks(
+        self, chunk_rows: list[CodeChunk], *, deadline: float
+    ) -> list[list[float]]:
+        if self._embedder is None or not chunk_rows:
+            return []
+        started = self._monotonic()
+        batch_size = max(1, self._settings.embedding_batch_size)
+        max_chars = max(1, self._settings.embedding_max_chars)
+        vectors: list[list[float]] = []
+        try:
+            for start in range(0, len(chunk_rows), batch_size):
+                if self._monotonic() > deadline:
+                    raise EmbeddingTimeout("embedding timeout")
+                batch = chunk_rows[start : start + batch_size]
+                texts = [
+                    redact(row.content)[:max_chars] for row in batch
+                ]
+                batch_vectors = self._embedder.embed(texts)
+                if len(batch_vectors) != len(batch):
+                    raise EmbeddingError("embedding count mismatch")
+                for vector in batch_vectors:
+                    if len(vector) != self._embedder.dimensions:
+                        raise EmbeddingError(
+                            "embedding dimension mismatch"
+                        )
+                    values = [float(item) for item in vector]
+                    if not all(math.isfinite(item) for item in values):
+                        raise EmbeddingError(
+                            "embedding contains non-finite value"
+                        )
+                    vectors.append(values)
+        finally:
+            CODE_EMBEDDING_DURATION.observe(self._monotonic() - started)
+        return vectors
 
     def _collect(
         self,
@@ -418,6 +478,36 @@ class RepoIndexer:
                 secret_variants=secret_variants,
             )
 
+            embedding_vectors: list[list[float]] | None = None
+            if self._embedder is not None and chunk_rows:
+                try:
+                    embedding_vectors = self._embed_chunks(
+                        chunk_rows, deadline=deadline
+                    )
+                except Exception as exc:
+                    secret_values = (
+                        [self._settings.embedding_api_key]
+                        if self._settings.embedding_api_key
+                        else []
+                    )
+                    logger.warning(
+                        "code.embedding_failed",
+                        repo_id=repo_id,
+                        commit=full_sha,
+                        error_type=type(exc).__name__,
+                        error=redact(
+                            scrub_secrets(str(exc), secret_values)
+                        )[:200],
+                    )
+                    CODE_EMBEDDING_JOBS.labels("failed").inc()
+                else:
+                    CODE_EMBEDDING_JOBS.labels("embedded").inc()
+
+            db.query(CodeEmbedding).filter(
+                CodeEmbedding.tenant_id == tenant_id,
+                CodeEmbedding.repo_id == repo_id,
+                CodeEmbedding.commit == full_sha,
+            ).delete(synchronize_session=False)
             db.query(CodeSymbol).filter(
                 CodeSymbol.tenant_id == tenant_id,
                 CodeSymbol.repo_id == repo_id,
@@ -430,8 +520,27 @@ class RepoIndexer:
             ).delete(synchronize_session=False)
             db.add_all(symbol_rows)
             db.add_all(chunk_rows)
+            db.flush()
+            embedding_rows: list[CodeEmbedding] = []
+            if embedding_vectors is not None and self._embedder is not None:
+                embedding_rows = [
+                    CodeEmbedding(
+                        tenant_id=tenant_id,
+                        repo_id=repo_id,
+                        commit=full_sha,
+                        chunk_id=chunk.id,
+                        model=self._embedder.model,
+                        dimensions=self._embedder.dimensions,
+                        embedding=vector,
+                    )
+                    for chunk, vector in zip(
+                        chunk_rows, embedding_vectors, strict=True
+                    )
+                ]
+                db.add_all(embedding_rows)
             row.symbol_count = len(symbol_rows)
             row.chunk_count = len(chunk_rows)
+            row.embedded_count = len(embedding_rows)
             row.truncated_files = truncated_files
             row.status = IndexStatus.READY.value
             row.error = None
@@ -467,6 +576,7 @@ class RepoIndexer:
 
 
 __all__ = [
+    "EmbeddingTimeout",
     "IndexTimeout",
     "MAX_FILE_BYTES",
     "MAX_TREE_FILES",

@@ -584,9 +584,9 @@ async def _fallback_keyword_search(
 
     def work() -> tuple[Any, dict[str, str]]:
         with code.session_scope() as session:
-            result = build_code_search(session).search(
-                ctx.tenant_id, query, limit=5
-            )
+            result = build_code_search(
+                session, settings=ctx.settings
+            ).search(ctx.tenant_id, query, limit=5)
             ids = {hit.repo_id for hit in result.hits}
             names: dict[str, str] = {}
             if ids:
@@ -773,7 +773,9 @@ async def _code_search(
                 if repo is None:
                     return ("repo_not_found", None, {})
                 repo_id = repo.id
-            result = build_code_search(session).search(
+            result = build_code_search(
+                session, settings=ctx.settings
+            ).search(
                 ctx.tenant_id,
                 args.query,
                 repo_id=repo_id,

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from uuid import uuid4
 
@@ -22,14 +23,65 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    cast,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator, UserDefinedType
 
 from logagent.utils.time import utcnow
 
 JSONType = JSON().with_variant(JSONB, "postgresql")
+
+
+class _PgVector(UserDefinedType):
+    """Postgres pgvector 列类型：写入时显式 CAST 为 vector。"""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw: object) -> str:
+        return "vector"
+
+    def bind_expression(self, bindvalue):
+        return cast(bindvalue, self)
+
+
+class VectorType(TypeDecorator):
+    """跨方言向量列：Postgres 使用 pgvector ``vector``，其他方言以 JSON 文本存储。"""
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(_PgVector())
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value: list[float] | None, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            return "[" + ",".join(f"{float(item):.9g}" for item in value) + "]"
+        return json.dumps([float(item) for item in value])
+
+    def process_result_value(self, value: object, dialect):
+        del dialect
+        if value is None:
+            return None
+        if isinstance(value, (list, tuple)):
+            return [float(item) for item in value]
+        if isinstance(value, (bytes, bytearray)):
+            raw = value.decode("utf-8").strip()
+        else:
+            raw = str(value).strip()
+        if raw.startswith("["):
+            raw = raw[1:]
+        if raw.endswith("]"):
+            raw = raw[:-1]
+        if not raw:
+            return []
+        return [float(item) for item in raw.split(",")]
 
 
 def new_id() -> str:
@@ -331,6 +383,9 @@ class RepoCommit(Base, TimestampMixin):
     truncated_files: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    embedded_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -355,6 +410,43 @@ class CodeSymbol(Base):
     end_line: Mapped[int] = mapped_column(Integer, nullable=False)
     signature: Mapped[str] = mapped_column(Text, nullable=False)
     doc: Mapped[str | None] = mapped_column(Text)
+
+
+class CodeEmbedding(Base):
+    __tablename__ = "code_embeddings"
+    __table_args__ = (
+        UniqueConstraint(
+            "chunk_id", "model", name="uq_code_embeddings_chunk_model"
+        ),
+        Index(
+            "ix_code_embeddings_lookup", "tenant_id", "repo_id", "commit"
+        ),
+        Index(
+            "ix_code_embeddings_model",
+            "tenant_id",
+            "repo_id",
+            "commit",
+            "model",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    repo_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("repos.id", ondelete="CASCADE"), nullable=False
+    )
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    chunk_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("code_chunks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(VectorType, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now()
+    )
 
 
 class CodeChunk(Base):
@@ -389,6 +481,7 @@ __all__ = [
     "Base",
     "ChangeEvent",
     "CodeChunk",
+    "CodeEmbedding",
     "CodeSymbol",
     "Incident",
     "IncidentEvidence",
@@ -398,4 +491,5 @@ __all__ = [
     "RepoCommit",
     "Service",
     "Tenant",
+    "VectorType",
 ]

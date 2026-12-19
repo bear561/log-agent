@@ -352,6 +352,7 @@ def index_repo(
     typer.echo(
         f"commit={row.commit} status={row.status} "
         f"symbols={row.symbol_count} chunks={row.chunk_count} "
+        f"embedded={row.embedded_count} "
         f"truncated={row.truncated_files} indexed_at={indexed_at}"
     )
 

@@ -2,8 +2,8 @@ name: logagent
 
 services:
   postgres:
-    # P3 代码索引接入 pgvector 后替换为 pgvector/pgvector:pg16
-    image: postgres:16
+    # P3b 向量检索依赖 pgvector 扩展（与 Postgres 16 数据卷兼容）
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: logagent
       POSTGRES_PASSWORD: logagent
