@@ -390,7 +390,7 @@ Docker 环境冒烟（需 `pgvector/pgvector:pg16` + `alembic upgrade head`）�
 uv run python scripts/smoke_p3b.py
 ```
 
-检索基线：`smoke_p3` 记录 Postgres FTS recall@10 = **24/24 = 1.000**；P3b 混合检索（`hash` 测试嵌入，本地 SQLite 等价路径）recall@10 = **24/24 = 1.000**，Docker `smoke_p3b.py` 可复核并对比 FTS 基线。
+检索基线：`smoke_p3` 记录 Postgres FTS recall@10 = **24/24 = 1.000**；`smoke_p3b`（Postgres 16 + pgvector、`hash` 测试嵌入）实测 FTS 与 hybrid recall@10 均为 **24/24 = 1.000**（`code_search` 工具证据 locator 含部署 commit）。
 
 ### HTTP API
 
