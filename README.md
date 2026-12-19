@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报、P3b 向量检索与混合检索已完成，下一步进入 P4 代码感知 RCA。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报、P3b 向量与混合检索、P4 代码感知根因分析已完成，下一步进入 P5 评测与加固。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -170,6 +170,8 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_RERANK_MAX_CANDIDATES` | `20` | 融合后送入重排的候选上限 |
 | `LOGAGENT_CODE_SEARCH_RRF_K` | `60` | RRF 融合常数 k |
 | `LOGAGENT_CODE_SEARCH_CANDIDATE_LIMIT` | `50` | FTS / 向量每路候选上限 |
+| `LOGAGENT_CRITIC_MAX_ROUNDS` | `1` | Critic 判定需补充取证时的最大回边轮数（P4） |
+| `LOGAGENT_HUMAN_REVIEW_SEVERITY` | `critical` | 告警分析触发人工确认的最低严重级别：`never` / `warning` / `high` / `critical`（P4） |
 
 ## 使用
 
@@ -344,7 +346,7 @@ uv run logagent resolve-stack ./stack.txt payment-api --tenant default --json
 - 代码内容、注释、CODEOWNERS、commit message、PR 标题均作为不可信数据，工具输出包裹在 `<untrusted_code_data>…</untrusted_code_data>` 内并做 `redact()` 脱敏。
 - 所有业务表与查询强制 `tenant_id` 过滤，跨租户返回 404 / 空结果。
 - Postgres 全文检索依赖 `alembic upgrade head` 创建 `0003_code_intel`（含 `content_tsv` 生成列与 GIN 索引）；Docker 环境冒烟：`uv run python scripts/smoke_p3.py`。
-- **代码工具尚未接入聊天图**：当前 `GraphDeps.tool_registry()` 仍只含日志工具，聊天行为不变；P4 的 `code_analyst` 子图统一接线。
+- **代码工具接入聊天与告警图（P4）**：`GraphDeps.code` 配置后，`log_analyst` 与 `code_analyst` 并行取证，代码分析员使用全部 8 个只读代码工具（`deps.code is None` 时立即跳过、不调用 LLM）；`GraphDeps.tool_registry()` 仍只含日志工具，代码工具通过 `code_tool_registry()` 注入代码分析员。
 - `code_search recall@10（smoke_p3）: 24/24 = 1.000`（门禁阈值 ≥ 0.7；语料为 3 仓库 × 4 语言 × 24 条查询，Postgres FTS 实测）
 
 ### 混合检索（P3b）
@@ -392,6 +394,37 @@ uv run python scripts/smoke_p3b.py
 
 检索基线：`smoke_p3` 记录 Postgres FTS recall@10 = **24/24 = 1.000**；`smoke_p3b`（Postgres 16 + pgvector、`hash` 测试嵌入）实测 FTS 与 hybrid recall@10 均为 **24/24 = 1.000**（`code_search` 工具证据 locator 含部署 commit）。
 
+### 代码感知根因分析（P4）
+
+P4 把日志取证、代码定位、变更关联、假设生成、Critic 验证、人工确认与结构化报告串成完整闭环，提示词版本升级为 `v20261219`：
+
+```
+plan ──并行──> log_analyst（日志工具） + code_analyst（8 个只读代码工具）
+                    └──────────────┬─────────────────────────┘
+                                merge_evidence（去重 + 稳定重编号 ev-0001…）
+           chat 模式 ──> synthesize ──> finalize
+           alert 模式 ──> generate_hypotheses ──> verify_hypotheses（Critic）
+                              ▲                    │ 需要补充证据且未超 critic_max_rounds：回边重跑并行取证
+                              └────────────────────┘
+                                                   └──> human_review（按严重级别 interrupt）
+                                                              └──> finalize（确定性报告）
+```
+
+- **告警分析闭环**：告警入库新建事故且配置了 LLM（`LOGAGENT_LLM_API_KEY` + `LOGAGENT_LLM_MODEL`）时自动入队 `analyze_incident`；worker 执行图并写回 `incidents.report` 与 `incident_evidence`，状态 `open/analyzed/acknowledged → analyzing → analyzed`。未配置 LLM 时事故保持原状，可稍后调用 `POST /v1/incidents/{id}/analyze` 手动触发。
+- **报告规则**：假设生成与 Critic 均为强模型结构化输出；悬空引用先纠错重试一次，仍失败则过滤无效引用并降低置信度；无日志证据 → 最高 `low`；无代码证据或存在 `version_mismatch` → 最高 `medium`，缺失项写入 `missing_evidence`；输出前统一 `redact()`。
+- **人工确认**：告警严重级别 ≥ `LOGAGENT_HUMAN_REVIEW_SEVERITY` 时 `human_review` 节点 `interrupt()`；worker 保存草稿报告（`needs_human=true`）并保持 `analyzing`，通过 `POST /v1/incidents/{id}/review` 提交 `approved/rejected` 后恢复同一检查点线程完成报告并转 `analyzed`。
+- **降级**：LLM 故障/预算耗尽时生成规则化降级报告（`confidence=low`、`missing_evidence` 标明缺口）；代码未配置时聊天图保持 P1 行为且不产生额外 LLM 调用。
+- **聊天入口**：`logagent chat` 与 worker `run_chat` 在配置后可注入代码服务，聊天分析也会并行使用代码工具。
+
+```bash
+# 手动触发/重跑告警分析
+curl -X POST http://localhost:8000/v1/incidents/<id>/analyze -H "X-Tenant-Id: default"
+# 人工确认（status=analyzing 且存在待确认草稿时）
+curl -X POST http://localhost:8000/v1/incidents/<id>/review \
+  -H "Content-Type: application/json" -H "X-Tenant-Id: default" \
+  -d '{"decision":"approved","comment":"确认根因"}'
+```
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -409,6 +442,8 @@ uv run python scripts/smoke_p3b.py
 | `/v1/incidents/{id}/ack` | POST | 确认事故 |
 | `/v1/incidents/{id}/close` | POST | 关闭事故 |
 | `/v1/incidents/{id}/reopen` | POST | 重开已关闭事故 |
+| `/v1/incidents/{id}/analyze` | POST | 触发/重跑告警根因分析（202，入队 `analyze_incident`） |
+| `/v1/incidents/{id}/review` | POST | 提交人工确认 `approved/rejected`，恢复被中断的分析 |
 | `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |
 | `/v1/catalog/services` | GET | 列出服务目录（可选 include_inactive） |
 | `/v1/catalog/sync` | POST | 从 YAML 目录同步服务目录 |
@@ -504,8 +539,8 @@ uv run alembic upgrade head
 | P2 | 告警 Webhook、去重/风暴抑制、事故生命周期、通知与审计 | ✅ 完成 |
 | P3a | 结构化代码情报：服务目录、连接器、tree-sitter 索引、FTS 检索、堆栈解析、代码工具 | ✅ 完成 |
 | P3b | 向量检索（pgvector + 本地 embedding + RRF 混合检索 + reranker） | ✅ 完成 |
-| P4 | 代码感知根因、并行取证子图、Critic 验证、人工中断 | 下一步 |
-| P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 计划中 |
+| P4 | 代码感知根因：并行日志/代码取证、证据合并、假设与 Critic 验证、人工中断、告警分析闭环 | ✅ 完成 |
+| P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 下一步 |
 | P6 | K8s 部署、备份恢复、灰度与值班手册 | 计划中 |
 | P7 | Web 控制台、IM 机器人、更多日志源与语言 | 计划中 |
 
