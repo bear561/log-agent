@@ -27,7 +27,7 @@ from logagent.notifications.service import (
     notification_job_id,
 )
 from logagent.observability.audit import record_audit
-from logagent.observability.metrics import ALERT_INGESTION
+from logagent.observability.metrics import ALERT_INGESTION, INCIDENT_REANALYSIS
 from logagent.security.signing import SignatureError, verify_signature
 from logagent.storage.db import get_db
 
@@ -173,6 +173,7 @@ async def ingest_alert(
                     outcome.incident_id,
                     job_id=f"analyze:{outcome.incident_id}",
                 )
+                INCIDENT_REANALYSIS.labels("alert_created").inc()
             except Exception:
                 logger.warning(
                     "incident.analysis_enqueue_failed",

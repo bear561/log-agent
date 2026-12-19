@@ -15,6 +15,7 @@ from typing import Any, TypeVar
 from langgraph.config import get_stream_writer
 from pydantic import BaseModel
 
+from logagent.llm.untrusted import escape_untrusted_tags
 from logagent.models.incident import Evidence
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -55,7 +56,7 @@ def render_evidence_catalog(evidence: list[Evidence], max_excerpt: int = 600) ->
             f"[{item.id}] kind={item.kind.value} source={item.source} "
             f"locator={item.locator}\n{excerpt}"
         )
-    body = "\n---\n".join(lines)
+    body = escape_untrusted_tags("\n---\n".join(lines))
     return f"<untrusted_evidence_catalog>\n{body}\n</untrusted_evidence_catalog>"
 
 

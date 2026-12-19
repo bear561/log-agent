@@ -27,9 +27,19 @@ from logagent.notifications.service import (
     notification_job_id,
 )
 from logagent.observability.audit import record_audit
+from logagent.observability.metrics import (
+    FEEDBACK_RATINGS,
+    INCIDENT_REANALYSIS,
+    INCIDENT_REOPENS,
+    INCIDENT_RESOLUTIONS,
+)
 from logagent.storage.db import get_db
-from logagent.storage.models import Incident, IncidentEvidence
-from logagent.utils.time import parse_time, utcnow
+from logagent.storage.models import (
+    Incident,
+    IncidentEvidence,
+    IncidentFeedback,
+)
+from logagent.utils.time import ensure_utc, parse_time, utcnow
 
 logger = structlog.get_logger(__name__)
 
@@ -154,10 +164,20 @@ async def _apply_transition(
     ip: str | None,
 ) -> dict[str, Any]:
     incident = _get_incident(db, incident_id, tenant)
+    now = utcnow()
     try:
-        previous = transition_incident(incident, target, now=utcnow())
+        previous = transition_incident(incident, target, now=now)
     except InvalidTransition as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if target is IncidentStatus.CLOSED and previous is not IncidentStatus.CLOSED:
+        INCIDENT_RESOLUTIONS.observe(
+            max(
+                0.0,
+                (now - ensure_utc(incident.created_at)).total_seconds(),
+            )
+        )
+    if target is IncidentStatus.OPEN and previous is IncidentStatus.CLOSED:
+        INCIDENT_REOPENS.inc()
 
     record_audit(
         db,
@@ -297,6 +317,8 @@ async def analyze_incident_endpoint(
         logger.warning(
             "incident.analysis_enqueue_failed", incident_id=incident.id
         )
+    if queued:
+        INCIDENT_REANALYSIS.labels("manual").inc()
     return {
         "incident_id": incident.id,
         "status": incident.status,
@@ -355,6 +377,84 @@ async def review_incident_endpoint(
         "decision": body.decision,
         "queued": queued,
     }
+
+
+class FeedbackRequest(BaseModel):
+    rating: Literal["correct", "partial", "wrong"]
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+def _serialize_feedback(row: IncidentFeedback) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "incident_id": row.incident_id,
+        "rating": row.rating,
+        "comment": row.comment,
+        "actor": row.actor,
+        "created_at": row.created_at,
+    }
+
+
+@router.post("/{incident_id}/feedback", status_code=201)
+async def submit_incident_feedback(
+    incident_id: str,
+    body: FeedbackRequest,
+    request: Request,
+    tenant: str = Depends(tenant_id),
+    actor: str = Depends(actor_name),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    incident = _get_incident(db, incident_id, tenant)
+    if not incident.report:
+        raise HTTPException(
+            status_code=409, detail="incident has no report yet"
+        )
+    comment = redact(body.comment)[:2000] if body.comment else None
+    row = IncidentFeedback(
+        tenant_id=tenant,
+        incident_id=incident.id,
+        rating=body.rating,
+        comment=comment,
+        actor=actor,
+    )
+    db.add(row)
+    db.flush()
+    record_audit(
+        db,
+        tenant_id=tenant,
+        actor=actor,
+        action="incident.feedback_submitted",
+        resource_type="incident",
+        resource_id=incident.id,
+        detail={
+            "feedback_id": row.id,
+            "rating": body.rating,
+            "comment": comment,
+        },
+        ip=request.client.host if request.client else None,
+    )
+    db.commit()
+    FEEDBACK_RATINGS.labels(body.rating).inc()
+    return _serialize_feedback(row)
+
+
+@router.get("/{incident_id}/feedback")
+def list_incident_feedback(
+    incident_id: str,
+    tenant: str = Depends(tenant_id),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    incident = _get_incident(db, incident_id, tenant)
+    rows = (
+        db.query(IncidentFeedback)
+        .filter(
+            IncidentFeedback.tenant_id == tenant,
+            IncidentFeedback.incident_id == incident.id,
+        )
+        .order_by(IncidentFeedback.created_at.desc(), IncidentFeedback.id)
+        .all()
+    )
+    return {"feedback": [_serialize_feedback(row) for row in rows]}
 
 
 __all__ = ["router"]

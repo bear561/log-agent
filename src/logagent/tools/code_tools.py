@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from logagent.catalog.deploy_resolver import get_service_entry, resolve_deploy
 from logagent.catalog.models import ServiceEntry
 from logagent.llm.redact import redact
+from logagent.llm.untrusted import wrap_untrusted
 from logagent.models.code import (
     BlameLine,
     DeployRef,
@@ -126,7 +127,7 @@ class RelatedTestsArgs(BaseModel):
 
 
 def _untrusted(lines: list[str]) -> str:
-    return f"{UNTRUSTED_OPEN}\n" + "\n".join(lines) + f"\n{UNTRUSTED_CLOSE}"
+    return wrap_untrusted("\n".join(lines), "untrusted_code_data")
 
 
 def _no_code(_ctx: ToolContext) -> ToolResult:

@@ -173,6 +173,32 @@ class IncidentEvidence(Base):
     )
 
 
+class IncidentFeedback(Base):
+    __tablename__ = "incident_feedback"
+    __table_args__ = (
+        Index(
+            "ix_incident_feedback_tenant_incident",
+            "tenant_id",
+            "incident_id",
+        ),
+        Index(
+            "ix_incident_feedback_tenant_rating", "tenant_id", "rating"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    incident_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False
+    )
+    rating: Mapped[str] = mapped_column(String(16), nullable=False)
+    comment: Mapped[str | None] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now()
+    )
+
+
 class AlertEvent(Base):
     __tablename__ = "alert_events"
     __table_args__ = (
@@ -485,6 +511,7 @@ __all__ = [
     "CodeSymbol",
     "Incident",
     "IncidentEvidence",
+    "IncidentFeedback",
     "LogCluster",
     "NotificationDelivery",
     "Repo",
