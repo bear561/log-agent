@@ -126,6 +126,7 @@ def test_index_request_enqueues_and_status_is_tenant_scoped(
         row.commit = "abcdef1234" + "0" * 30
         row.status = "ready"
         row.symbol_count = 3
+        row.embedded_count = 2
         session.commit()
     short_status = repos_client.get(
         f"/v1/repos/{repo['id']}/index/ABCDEF1234", headers=headers
@@ -133,6 +134,7 @@ def test_index_request_enqueues_and_status_is_tenant_scoped(
     assert short_status.status_code == 200
     assert short_status.json()["status"] == "ready"
     assert short_status.json()["symbol_count"] == 3
+    assert short_status.json()["embedded_count"] == 2
     assert (
         repos_client.get(
             f"/v1/repos/{repo['id']}/index/abcdef1234",
@@ -184,6 +186,7 @@ def test_reindex_resets_counts_and_enqueue_failure_is_reported(
         row.status = "ready"
         row.symbol_count = 5
         row.chunk_count = 7
+        row.embedded_count = 4
         session.commit()
 
     async def failing_enqueue(*args, **kwargs):
@@ -205,3 +208,4 @@ def test_reindex_resets_counts_and_enqueue_failure_is_reported(
         )
         assert row.status == "pending"
         assert row.symbol_count == 0 and row.chunk_count == 0
+        assert row.embedded_count == 0

@@ -217,6 +217,7 @@ async def request_index(
         row.error = None
         row.symbol_count = 0
         row.chunk_count = 0
+        row.embedded_count = 0
         row.truncated_files = 0
         row.indexed_at = None
     record_audit(
@@ -301,6 +302,7 @@ def get_index_status(
         "error": row.error,
         "symbol_count": row.symbol_count,
         "chunk_count": row.chunk_count,
+        "embedded_count": row.embedded_count,
         "truncated_files": row.truncated_files,
         "indexed_at": row.indexed_at,
     }
