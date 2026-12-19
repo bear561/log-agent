@@ -431,7 +431,7 @@ P5 补齐上线前的评测门禁、反馈闭环、安全/故障注入验证与�
 
 **离线评测集与门禁**
 
-- `src/logagent/eval/data/golden_v1.json`：**30 条 golden**（24 条代码检索 query + 6 条合成事故回放：Java/Python/Go/Node + 共享库），外加 5 个故障注入用例与 3 个注入安全检查。
+- `src/logagent/eval/datasets/golden_v1.json`：**30 条 golden**（24 条代码检索 query + 6 条合成事故回放：Java/Python/Go/Node + 共享库），外加 5 个故障注入用例与 3 个注入安全检查。
 - 运行方式：`uv run logagent eval`、`uv run logagent eval --json` 或 `uv run python scripts/eval_gate.py`（失败非零退出，CI 阻断）。
 - 默认门禁（`EvalThresholds`）：`retrieval recall@10 ≥ 0.70`、`citation_validity_rate = 1.0`、`groundedness_rate ≥ 0.90`、`root_cause_hit_rate ≥ 0.75`、`fault_tolerance_rate = 1.0`、`injection_violations = 0`。
 - 指标定义：`citation_validity`=假设引用全部可解析且无悬空；`groundedness`=每条假设有非空机制、引用证据摘要非空且机制标注所引 `[ev-xxxx]`；`root_cause_hit`=假设引用到 `expected_path_suffix` 对应的代码证据；故障用例=产出报告、无悬空引用、置信度非 high 且 `missing_evidence` 非空。

@@ -64,7 +64,7 @@ P5 补齐上线门槛（plan.md："P0~P4 是可用版本，P5~P6 是上线门槛
 | 语料复用 | 将 P3 smoke 语料构建抽到 `logagent.eval.corpus`，`scripts/p3_fixtures.py` 变薄再导出 | 复制两份：检索基线漂移；eval 依赖 scripts：安装包无法运行 |
 | 评测 LLM | 确定性 `EvalRouter`（依据上下文/证据目录生成计划、工具调用、假设与 Critic，不触网） | 真实模型：CI 不稳定/有成本；纯脚本固定回复：prompt/检索变更无感知（由引用/groundedness/root_cause 指标约束） |
 | 指标定义 | `citation_validity`：每条假设至少 1 个有效 references 且全在证据集，无悬空；`groundedness`：每条假设机制非空、引用证据摘录非空且机制提到至少一个所引证据 ID；`root_cause_hit`：至少一条假设引用了 locator 含 `expected_path_suffix` 的证据；故障用例：报告存在、无悬空、`confidence != high` 且 `missing_evidence` 非空 | 仅看字段非空：可被空壳报告骗过；逐条 LLM 评判：离线不可复现 |
-| golden 数据集 | `src/logagent/eval/data/golden_v1.json`：24 条检索 + 6 条事故回放（4 语言/3 仓库）+ 5 个故障用例；总 30 条 golden 排查/检索基准 | 放外部数据库：CI 不可用；只放测试代码：无法被产品 CLI 消费 |
+| golden 数据集 | `src/logagent/eval/datasets/golden_v1.json`：24 条检索 + 6 条事故回放（4 语言/3 仓库）+ 5 个故障用例；总 30 条 golden 排查/检索基准 | 放外部数据库：CI 不可用；只放测试代码：无法被产品 CLI 消费 |
 | 故障用例 | LLM 全不可用、Hypotheses 不可用、Critic 不可用、日志源超时、代码服务未配置 | 不覆盖日志/代码/模型三类故障：验收缺项 |
 | 反馈存储 | 新表 `incident_feedback`（每条反馈一行，保留历史）+ `rating` 三值 + `comment` 脱敏截断 + `actor` | 写 incident JSON：无法查询/统计/多反馈；覆盖旧反馈：丢审计 |
 | 反馈前置条件 | 仅当 `incident.report` 存在时可提交，否则 409；列表查询 404（跨租户/不存在） | 允许无报告打标：语义模糊 |
@@ -126,7 +126,7 @@ if "critic_degraded" in flags:
 ### 5.5 评测框架（`src/logagent/eval/`）
 
 - `corpus.py`：从 `scripts/p3_fixtures.py` 迁移的 3 仓库四语言语料（`CorpusRepo`、`CORPUS_QUERIES`、`build_corpus`）；`scripts/p3_fixtures.py` 改为 `from logagent.eval.corpus import ...` 薄封装（保持 smoke 脚本兼容）。
-- `data/golden_v1.json`：
+- `datasets/golden_v1.json`：
   - `version`、`retrieval`: 24 条 `{query, expected_path_suffix}`（与 P3 基线一致）；
   - `incidents`: 6 条事故回放 `{id, service, severity, title, alert_name, stacktrace, log_message, expected_path_suffix}`（Java/Python/Go/Node + 共享库 Java/Python）；每个案例的告警 `annotations.stacktrace` 存该堆栈、`annotations.summary` 存错误摘要；
   - `faults`: 5 条 `{id, case_id, fault}`：`llm_unavailable`、`hypotheses_unavailable`、`critic_unavailable`、`log_source_timeout`、`code_unavailable`。
