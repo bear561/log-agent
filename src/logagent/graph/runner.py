@@ -11,15 +11,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
-from logagent.graph.state import AgentState
-
 
 def run_config(thread_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": thread_id}}
 
 
 async def iter_run_events(
-    graph, input_state: AgentState | None, thread_id: str
+    graph, input_state: Any, thread_id: str
 ) -> AsyncIterator[dict[str, Any]]:
     """产出图运行过程中的标准化进度事件。
 

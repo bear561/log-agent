@@ -197,6 +197,9 @@ def chat(
                 settings, service_router=catalog_source_router(session_scope)
             ),
             settings=settings,
+            code=build_code_services(
+                settings, session_scope_factory=session_scope
+            ),
         )
         run_id = str(uuid4())
         state: AgentState = {

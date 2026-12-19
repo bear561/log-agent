@@ -162,6 +162,23 @@ async def ingest_alert(
                 "notification.enqueue_failed", delivery_id=delivery_id
             )
 
+    if settings.llm_api_key and settings.llm_model:
+        for outcome in result.results:
+            if outcome.decision.value != "created":
+                continue
+            try:
+                await enqueue_job(
+                    "analyze_incident",
+                    tenant,
+                    outcome.incident_id,
+                    job_id=f"analyze:{outcome.incident_id}",
+                )
+            except Exception:
+                logger.warning(
+                    "incident.analysis_enqueue_failed",
+                    incident_id=outcome.incident_id,
+                )
+
     for outcome in result.results:
         ALERT_INGESTION.labels(provider, outcome.decision.value).inc()
 

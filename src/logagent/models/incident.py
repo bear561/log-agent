@@ -89,6 +89,20 @@ class Hypothesis(BaseModel):
     verification: list[str] = Field(default_factory=list)
 
 
+class CritiqueVerdict(StrEnum):
+    SUPPORTED = "supported"
+    WEAK = "weak"
+    REFUTED = "refuted"
+
+
+class Critique(BaseModel):
+    hypothesis_id: str
+    verdict: CritiqueVerdict
+    issues: list[str] = Field(default_factory=list)
+    needs_more_evidence: bool = False
+    suggested_query: str | None = None
+
+
 class IncidentReport(BaseModel):
     summary: str
     hypotheses: list[Hypothesis] = Field(default_factory=list)
@@ -100,6 +114,8 @@ class IncidentReport(BaseModel):
     missing_evidence: list[str] = Field(default_factory=list)
     prompt_version: str | None = None
     model: str | None = None
+    review_decision: str | None = None
+    review_comment: str | None = None
 
     def dangling_evidence_ids(self) -> list[str]:
         known = {item.id for item in self.evidence}

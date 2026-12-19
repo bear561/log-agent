@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from importlib import resources
 
-PROMPT_VERSION = "v20261210"
+PROMPT_VERSION = "v20261219"
 
 
 def load_prompt(name: str) -> str:

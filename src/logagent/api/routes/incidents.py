@@ -8,16 +8,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from logagent.api.deps import require_api_token, tenant_id
 from logagent.api.queue import enqueue_job
 from logagent.config import get_settings
 from logagent.incidents.lifecycle import InvalidTransition, transition_incident
+from logagent.llm.redact import redact
 from logagent.models.alert import IncidentStatus
 from logagent.notifications.service import (
     NotificationService,
@@ -243,6 +246,115 @@ async def reopen_incident(
         actor=actor,
         ip=request.client.host if request.client else None,
     )
+
+
+class ReviewRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/{incident_id}/analyze", status_code=202)
+async def analyze_incident_endpoint(
+    incident_id: str,
+    request: Request,
+    tenant: str = Depends(tenant_id),
+    actor: str = Depends(actor_name),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    incident = _get_incident(db, incident_id, tenant)
+    status = IncidentStatus(incident.status)
+    if status is IncidentStatus.CLOSED:
+        raise HTTPException(status_code=409, detail="incident is closed")
+    if status is IncidentStatus.ANALYZING:
+        raise HTTPException(
+            status_code=409, detail="analysis already in progress"
+        )
+    try:
+        transition_incident(incident, IncidentStatus.ANALYZING, now=utcnow())
+    except InvalidTransition as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    record_audit(
+        db,
+        tenant_id=tenant,
+        actor=actor,
+        action="incident.analyze_requested",
+        resource_type="incident",
+        resource_id=incident.id,
+        detail={"from": status.value, "to": "analyzing"},
+        ip=request.client.host if request.client else None,
+    )
+    db.commit()
+    queued = True
+    try:
+        await enqueue_job(
+            "analyze_incident",
+            tenant,
+            incident.id,
+            job_id=f"analyze:{incident.id}:{uuid4().hex[:8]}",
+        )
+    except Exception:
+        queued = False
+        logger.warning(
+            "incident.analysis_enqueue_failed", incident_id=incident.id
+        )
+    return {
+        "incident_id": incident.id,
+        "status": incident.status,
+        "queued": queued,
+    }
+
+
+@router.post("/{incident_id}/review", status_code=202)
+async def review_incident_endpoint(
+    incident_id: str,
+    body: ReviewRequest,
+    request: Request,
+    tenant: str = Depends(tenant_id),
+    actor: str = Depends(actor_name),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    incident = _get_incident(db, incident_id, tenant)
+    if IncidentStatus(incident.status) is not IncidentStatus.ANALYZING:
+        raise HTTPException(
+            status_code=409, detail="incident is not awaiting review"
+        )
+    report = incident.report
+    if not isinstance(report, dict) or not report.get("needs_human"):
+        raise HTTPException(
+            status_code=409, detail="no pending human review"
+        )
+    comment = redact(body.comment)[:2000] if body.comment else None
+    record_audit(
+        db,
+        tenant_id=tenant,
+        actor=actor,
+        action="incident.review_submitted",
+        resource_type="incident",
+        resource_id=incident.id,
+        detail={"decision": body.decision, "comment": comment},
+        ip=request.client.host if request.client else None,
+    )
+    db.commit()
+    queued = True
+    try:
+        await enqueue_job(
+            "resume_incident_review",
+            tenant,
+            incident.id,
+            body.decision,
+            comment or "",
+            job_id=f"review:{incident.id}:{uuid4().hex[:8]}",
+        )
+    except Exception:
+        queued = False
+        logger.warning(
+            "incident.review_enqueue_failed", incident_id=incident.id
+        )
+    return {
+        "incident_id": incident.id,
+        "decision": body.decision,
+        "queued": queued,
+    }
 
 
 __all__ = ["router"]

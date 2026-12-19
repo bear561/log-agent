@@ -30,11 +30,16 @@ from logagent.graph.state import AgentState
 from logagent.llm.router import ModelRouter
 from logagent.observability.metrics import ANALYSIS_RUNS, BUDGET_EXCEEDED
 from logagent.prompts import PROMPT_VERSION
+from logagent.repos.services import build_code_services
 from logagent.sources import build_registry
 from logagent.storage.db import session_scope
 from logagent.storage.models import AgentRun
 from logagent.utils.aio import use_selector_event_loop
 from logagent.utils.time import utcnow
+from logagent.worker.analysis import (
+    analyze_incident,
+    resume_incident_review,
+)
 from logagent.worker.events import RedisEventSink
 from logagent.worker.indexing import index_repo_commit
 from logagent.worker.notifications import (
@@ -127,6 +132,9 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
             settings, service_router=catalog_source_router(session_scope)
         ),
         settings=settings,
+        code=build_code_services(
+            settings, session_scope_factory=session_scope
+        ),
     )
 
     status = "failed"
@@ -180,7 +188,13 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
 class WorkerSettings:
     """Arq 入口：``uv run arq logagent.worker.main.WorkerSettings``。"""
 
-    functions = [run_chat, deliver_notification, index_repo_commit]
+    functions = [
+        run_chat,
+        deliver_notification,
+        index_repo_commit,
+        analyze_incident,
+        resume_incident_review,
+    ]
     cron_jobs = [cron(retry_pending_notifications, second=0)]
     job_timeout = get_settings().worker_job_timeout_seconds
     max_tries = 3
