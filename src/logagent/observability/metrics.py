@@ -92,6 +92,35 @@ CODE_SEARCH_FALLBACK = Counter(
     "Code search degraded fallbacks",
     ["reason"],
 )
+FEEDBACK_RATINGS = Counter(
+    "logagent_feedback_total",
+    "Engineer feedback ratings on incident reports",
+    ["rating"],
+)
+INCIDENT_RESOLUTIONS = Histogram(
+    "logagent_incident_resolution_seconds",
+    "Seconds from incident creation to close",
+    buckets=(60, 300, 900, 1800, 3600, 7200, 14400, 28800, 86400),
+)
+INCIDENT_REOPENS = Counter(
+    "logagent_incident_reopens_total",
+    "Incident reopen actions",
+)
+INCIDENT_REANALYSIS = Counter(
+    "logagent_incident_reanalysis_total",
+    "Incident analysis triggers",
+    ["trigger"],
+)
+LLM_REQUESTS = Counter(
+    "logagent_llm_requests_total",
+    "LLM API requests by tier and outcome",
+    ["tier", "outcome"],
+)
+LLM_TOKENS = Counter(
+    "logagent_llm_tokens_total",
+    "LLM tokens by tier and direction",
+    ["tier", "direction"],
+)
 
 
 def prometheus_asgi_app():
@@ -110,8 +139,14 @@ __all__ = [
     "CODE_RERANK_REQUESTS",
     "CODE_SEARCH_FALLBACK",
     "CODE_SEARCH_LATENCY",
+    "FEEDBACK_RATINGS",
     "HTTP_LATENCY",
     "HTTP_REQUESTS",
+    "INCIDENT_REANALYSIS",
+    "INCIDENT_REOPENS",
+    "INCIDENT_RESOLUTIONS",
+    "LLM_REQUESTS",
+    "LLM_TOKENS",
     "LOG_SOURCE_QUERIES",
     "NOTIFICATION_DELIVERIES",
     "STACKTRACE_PARSES",

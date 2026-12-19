@@ -15,6 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from logagent.llm.redact import redact
+from logagent.llm.untrusted import wrap_untrusted
 from logagent.models.incident import Evidence, EvidenceKind
 from logagent.models.log import LogEvent, LogQuery
 from logagent.sources.base import LogSource
@@ -138,7 +139,9 @@ async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:
         header += " 注意: " + "; ".join(notes)
     if not evidence:
         header += " 无匹配日志；可尝试放宽时间窗、去掉部分 keyword 或更换 level。"
-    content = f"{header}\n{UNTRUSTED_OPEN}\n" + "\n".join(lines) + f"\n{UNTRUSTED_CLOSE}"
+    content = f"{header}\n" + wrap_untrusted(
+        "\n".join(lines), "untrusted_log_data"
+    )
     return ToolResult(content=content, evidence=evidence)
 
 
@@ -168,7 +171,9 @@ async def _aggregate(args: LogAggregateArgs, ctx: ToolContext) -> ToolResult:
     header = f"聚合完成，共 {len(buckets)} 组（展示前 {len(lines)} 组）。"
     if notes:
         header += " 注意: " + "; ".join(notes)
-    content = f"{header}\n{UNTRUSTED_OPEN}\n" + "\n".join(lines) + f"\n{UNTRUSTED_CLOSE}"
+    content = f"{header}\n" + wrap_untrusted(
+        "\n".join(lines), "untrusted_log_data"
+    )
     return ToolResult(content=content, evidence=evidence)
 
 

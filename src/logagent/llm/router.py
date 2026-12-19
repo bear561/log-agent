@@ -16,11 +16,13 @@ from logagent.llm.anthropic_client import AnthropicClient
 from logagent.llm.base import (
     ChatMessage,
     LLMClient,
+    LLMError,
     LLMNotConfiguredError,
     LLMResponse,
     ToolSpec,
 )
 from logagent.llm.openai_compat import OpenAICompatClient
+from logagent.observability.metrics import LLM_REQUESTS, LLM_TOKENS
 
 Tier = Literal["cheap", "strong"]
 
@@ -89,9 +91,17 @@ class ModelRouter:
         json_mode: bool = False,
     ) -> LLMResponse:
         client = self.client_for(tier)
-        return await client.complete(
-            messages, tools=tools, max_tokens=max_tokens, json_mode=json_mode
-        )
+        try:
+            response = await client.complete(
+                messages, tools=tools, max_tokens=max_tokens, json_mode=json_mode
+            )
+        except LLMError as exc:
+            LLM_REQUESTS.labels(tier, type(exc).__name__).inc()
+            raise
+        LLM_REQUESTS.labels(tier, "ok").inc()
+        LLM_TOKENS.labels(tier, "in").inc(response.usage.tokens_in)
+        LLM_TOKENS.labels(tier, "out").inc(response.usage.tokens_out)
+        return response
 
     async def aclose(self) -> None:
         for client in self._clients.values():

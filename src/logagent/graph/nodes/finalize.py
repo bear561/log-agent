@@ -126,17 +126,21 @@ def build_incident_report(
         if not hypotheses:
             confidence = Confidence.LOW
             add_missing("grounded_hypotheses")
-        has_log = any(item.kind == EvidenceKind.LOG for item in evidence)
-        has_code = any(item.kind == EvidenceKind.CODE for item in evidence)
-        if not has_log:
-            confidence = _cap(confidence, Confidence.LOW)
-            add_missing("log")
-        if not has_code:
-            confidence = _cap(confidence, Confidence.MEDIUM)
-            add_missing("code")
-        if "version_mismatch" in flags:
-            confidence = _cap(confidence, Confidence.MEDIUM)
-            add_missing("code_version_mismatch")
+
+    has_log = any(item.kind == EvidenceKind.LOG for item in evidence)
+    has_code = any(item.kind == EvidenceKind.CODE for item in evidence)
+    if not has_log:
+        confidence = _cap(confidence, Confidence.LOW)
+        add_missing("log")
+    if not has_code:
+        confidence = _cap(confidence, Confidence.MEDIUM)
+        add_missing("code")
+    if "version_mismatch" in flags:
+        confidence = _cap(confidence, Confidence.MEDIUM)
+        add_missing("code_version_mismatch")
+    if "critic_degraded" in flags:
+        confidence = _cap(confidence, Confidence.MEDIUM)
+        add_missing("critic_verification")
 
     review = state.get("review")
     raw_decision = (

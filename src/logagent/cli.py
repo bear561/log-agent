@@ -282,6 +282,40 @@ def version() -> None:
     typer.echo(f"logagent {__version__} ({utcnow().isoformat()})")
 
 
+@app.command("eval")
+def eval_gate(
+    dataset: str | None = typer.Option(
+        None, "--dataset", help="golden 数据集 JSON 路径"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="输出完整报告 JSON"),
+) -> None:
+    """运行 P5 离线评测门禁（检索/引用/groundedness/故障/注入）。"""
+    from logagent.eval.runner import run_evaluation
+
+    report = run_evaluation(dataset_path=dataset)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        metrics = report.metrics
+        typer.echo(
+            f"cases: retrieval={metrics.retrieval_cases} "
+            f"incidents={metrics.incident_cases} "
+            f"faults={metrics.fault_cases}"
+        )
+        for gate in report.gates:
+            status = "PASS" if gate.passed else "FAIL"
+            typer.echo(
+                f"{status} {gate.name}={gate.value} "
+                f"threshold={gate.threshold}"
+            )
+        typer.echo(
+            f"eval {'PASS' if report.passed else 'FAIL'} "
+            f"duration_ms={report.duration_ms:.1f}"
+        )
+    if not report.passed:
+        raise typer.Exit(1)
+
+
 @catalog_app.command("sync")
 def catalog_sync(
     tenant: str | None = typer.Option(
