@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报、P3b 向量与混合检索、P4 代码感知根因分析已完成，下一步进入 P5 评测与加固。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报、P3b 向量与混合检索、P4 代码感知根因分析、P5 评测与加固已完成，下一步进入 P6 生产上线。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -425,6 +425,39 @@ curl -X POST http://localhost:8000/v1/incidents/<id>/review \
   -d '{"decision":"approved","comment":"确认根因"}'
 ```
 
+### 评测、加固与反馈（P5）
+
+P5 补齐上线前的评测门禁、反馈闭环、安全/故障注入验证与负载基线：
+
+**离线评测集与门禁**
+
+- `src/logagent/eval/data/golden_v1.json`：**30 条 golden**（24 条代码检索 query + 6 条合成事故回放：Java/Python/Go/Node + 共享库），外加 5 个故障注入用例与 3 个注入安全检查。
+- 运行方式：`uv run logagent eval`、`uv run logagent eval --json` 或 `uv run python scripts/eval_gate.py`（失败非零退出，CI 阻断）。
+- 默认门禁（`EvalThresholds`）：`retrieval recall@10 ≥ 0.70`、`citation_validity_rate = 1.0`、`groundedness_rate ≥ 0.90`、`root_cause_hit_rate ≥ 0.75`、`fault_tolerance_rate = 1.0`、`injection_violations = 0`。
+- 指标定义：`citation_validity`=假设引用全部可解析且无悬空；`groundedness`=每条假设有非空机制、引用证据摘要非空且机制标注所引 `[ev-xxxx]`；`root_cause_hit`=假设引用到 `expected_path_suffix` 对应的代码证据；故障用例=产出报告、无悬空引用、置信度非 high 且 `missing_evidence` 非空。
+- 实测（确定性 `EvalRouter` + SQLite + 本地临时 git 语料，不触网、约 2.3s）：检索 recall@10 **24/24 = 1.000**、citation **1.000**、groundedness **1.000**、root cause hit **6/6 = 1.000**、fault tolerance **5/5 = 1.000**、injection violations **0**。
+- CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：`ruff` → `mypy` → `pytest` → `eval_gate.py` → `load_test.py`。
+
+**反馈闭环与在线指标**
+
+| 端点 | 方法 | 说明 |
+|---|---|---|
+| `/v1/incidents/{id}/feedback` | POST | 对报告打标 `{"rating": "correct"\|"partial"\|"wrong", "comment": "..."}`；需已有报告（否则 409）；评论脱敏后落 `incident_feedback` + 审计 `incident.feedback_submitted`；返回 201 |
+| `/v1/incidents/{id}/feedback` | GET | 查询该事故的反馈历史（租户内，新→旧；跨租户 404） |
+
+- 迁移 `0005_incident_feedback` 新增 `incident_feedback` 表（租户/事故与租户/评分索引）。
+- 新增 Prometheus 指标：`logagent_feedback_total{rating}`、`logagent_incident_resolution_seconds`（创建→关闭）、`logagent_incident_reopens_total`、`logagent_incident_reanalysis_total{trigger}`、`logagent_llm_requests_total{tier,outcome}`、`logagent_llm_tokens_total{tier,direction}`。
+
+**安全与故障加固**
+
+- 新增 `logagent.llm.untrusted.escape_untrusted_tags` / `wrap_untrusted`：日志/代码工具与证据目录统一转义内嵌的 `<untrusted_*>`/`</untrusted_*>` 标签，防止闭合包裹逃逸，同时保留普通 `<T>` / 比较符。
+- Critic 验证失败（`critic_degraded`）时报告置信度封顶 `medium` 并在 `missing_evidence` 标注 `critic_verification`。
+- 故障注入测试覆盖：LLM 全不可用/限流、Hypotheses 失败、Critic 失败、日志源超时、代码未配置/未索引；全部产出合法降级报告且无悬空引用。红队测试覆盖包裹逃逸、提示词护栏、未知工具拒绝与脱敏。
+
+**负载基线**
+
+- `uv run python scripts/load_test.py`（默认 1000 告警 / 50 指纹）：去重率 **0.95**、事故 **50**、通知 **50**、P50 ≈ 1.1ms、P95 ≈ 1.4ms（SQLite 内存库），门禁：去重率 ≥ 0.9、事故数 ≤ groups、P95 ≤ 500ms。
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -444,6 +477,7 @@ curl -X POST http://localhost:8000/v1/incidents/<id>/review \
 | `/v1/incidents/{id}/reopen` | POST | 重开已关闭事故 |
 | `/v1/incidents/{id}/analyze` | POST | 触发/重跑告警根因分析（202，入队 `analyze_incident`） |
 | `/v1/incidents/{id}/review` | POST | 提交人工确认 `approved/rejected`，恢复被中断的分析 |
+| `/v1/incidents/{id}/feedback` | POST/GET | 提交/查询报告人工反馈（`correct/partial/wrong` + 原因） |
 | `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |
 | `/v1/catalog/services` | GET | 列出服务目录（可选 include_inactive） |
 | `/v1/catalog/sync` | POST | 从 YAML 目录同步服务目录 |
@@ -465,7 +499,8 @@ log-agent/
 │   ├── tools/             Agent 只读工具（日志检索/聚合/字段）
 │   ├── repos/             Git 连接器、堆栈解析、索引器（tree-sitter/切块/embedding/rerank/混合检索）
 │   ├── catalog/           服务目录加载、同步与部署 commit 解析
-│   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库
+│   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库/分析持久化
+│   ├── eval/              P5 评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
 │   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥 + 通知重试
@@ -479,8 +514,12 @@ log-agent/
 │   └── cli.py             命令行入口
 ├── tests/
 │   ├── unit/              单元测试
-│   ├── contract/          日志源契约测试
-│   └── graph/             图测试（mock LLM：路由/预算/引用/检查点恢复）
+│   ├── contract/          日志源/仓库连接器契约测试
+│   ├── graph/             图测试（mock LLM：路由/预算/引用/检查点恢复/故障注入）
+│   ├── security/          红队测试（包裹逃逸/提示词护栏/工具白名单）
+│   └── eval/              离线评测门禁测试
+├── scripts/               冒烟（smoke_p1..p3b）、eval_gate.py、load_test.py
+├── .github/workflows/     CI 门禁（lint/mypy/pytest/eval/load）
 ├── migrations/            Alembic 迁移
 ├── plan.md                架构与实施规划
 ├── pyproject.toml
@@ -540,8 +579,8 @@ uv run alembic upgrade head
 | P3a | 结构化代码情报：服务目录、连接器、tree-sitter 索引、FTS 检索、堆栈解析、代码工具 | ✅ 完成 |
 | P3b | 向量检索（pgvector + 本地 embedding + RRF 混合检索 + reranker） | ✅ 完成 |
 | P4 | 代码感知根因：并行日志/代码取证、证据合并、假设与 Critic 验证、人工中断、告警分析闭环 | ✅ 完成 |
-| P5 | 评测集与回归门禁、故障注入、安全红队、负载测试 | 下一步 |
-| P6 | K8s 部署、备份恢复、灰度与值班手册 | 计划中 |
+| P5 | 评测与加固：30 条 golden 评测/CI 门禁、反馈闭环、指标、红队与故障注入、负载基线 | ✅ 完成 |
+| P6 | K8s 部署、备份恢复、灰度与值班手册 | 下一步 |
 | P7 | Web 控制台、IM 机器人、更多日志源与语言 | 计划中 |
 
 ## 设计约定
