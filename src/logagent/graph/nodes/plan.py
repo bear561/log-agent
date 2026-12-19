@@ -41,7 +41,10 @@ def _clamp_plan(plan: InvestigationPlan, deps: GraphDeps) -> InvestigationPlan:
 def _fallback_plan(state: AgentState, deps: GraphDeps) -> InvestigationPlan:
     # 规划失败时退回默认时间窗
     now = deps.now()
-    service = state.get("service")
+    alert = state.get("alert")
+    service = state.get("service") or (
+        alert.service if alert is not None else None
+    )
     return InvestigationPlan(
         objective=state.get("question", ""),
         start=now - timedelta(hours=1),
@@ -60,14 +63,23 @@ def make_plan_node(deps: GraphDeps):
             return {"budget": budget}
 
         now = deps.now()
-        context = {
+        alert = state.get("alert")
+        service_hint = state.get("service") or (
+            alert.service if alert is not None else None
+        )
+        context: dict[str, Any] = {
             "question": state.get("question", ""),
-            "service_hint": state.get("service"),
+            "service_hint": service_hint,
             "since_hint": state.get("since"),
             "until_hint": state.get("until"),
             "now_utc": now.isoformat(),
             "max_window_hours": deps.settings.max_query_hours,
             "log_sources": sources_overview(deps.sources),
+            "alert": (
+                alert.model_dump(mode="json", exclude={"raw"})
+                if alert is not None
+                else None
+            ),
         }
         messages = [
             ChatMessage(role="system", content=load_prompt("plan")),

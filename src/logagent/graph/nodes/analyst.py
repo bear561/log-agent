@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+"""
+@File    : src/logagent/graph/nodes/analyst.py
+@Time    : 2026-12-19
+@Author  : Xiong Jie
+@Desc    : 取证分析员公共 ReAct 循环：工具调用、预算守卫、事件与证据收集
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from logagent.graph.deps import GraphDeps
+from logagent.graph.nodes.common import emit
+from logagent.graph.state import AgentState
+from logagent.llm.base import ChatMessage, LLMError
+from logagent.models.agent import NodeError
+from logagent.models.incident import Evidence
+from logagent.prompts import load_prompt
+from logagent.tools.base import ToolContext, ToolRegistry
+
+
+def _remaining_tool_calls(state: AgentState) -> int:
+    budget = state["budget"]
+    return budget.max_tool_calls - budget.tool_calls_used
+
+
+async def run_react_analyst(
+    *,
+    deps: GraphDeps,
+    state: AgentState,
+    node_name: str,
+    prompt_name: str,
+    tools: ToolRegistry,
+    ctx: ToolContext,
+    start_detail: str,
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    budget = state["budget"]
+    if reason := budget.exhausted(deps.now()):
+        budget.flag(reason)
+        emit(
+            {
+                "type": "progress",
+                "node": node_name,
+                "detail": "预算已耗尽，跳过取证",
+            }
+        )
+        return {"pending_evidence": [], "errors": []}
+
+    if "remaining_tool_calls" not in context:
+        context["remaining_tool_calls"] = _remaining_tool_calls(state)
+    messages = [
+        ChatMessage(role="system", content=load_prompt(prompt_name)),
+        ChatMessage(role="user", content=json.dumps(context, ensure_ascii=False)),
+    ]
+    collected: list[Evidence] = []
+    errors: list[NodeError] = []
+    emit({"type": "progress", "node": node_name, "detail": start_detail})
+
+    for _step in range(deps.settings.analyst_max_steps):
+        if reason := budget.exhausted(deps.now()):
+            budget.flag(reason)
+            break
+        try:
+            response = await deps.router.complete(
+                "strong", messages, tools=tools.specs(), max_tokens=8192
+            )
+        except LLMError as exc:
+            errors.append(
+                NodeError(
+                    node=node_name,
+                    message=str(exc),
+                    transient=exc.transient,
+                )
+            )
+            budget.flag("llm_unavailable")
+            break
+        budget.record_usage(response.usage)
+
+        if not response.tool_calls:
+            break
+
+        messages.append(
+            ChatMessage(
+                role="assistant",
+                content=response.text,
+                tool_calls=response.tool_calls,
+            )
+        )
+        stopped = False
+        for call in response.tool_calls:
+            if reason := budget.exhausted(deps.now()):
+                budget.flag(reason)
+                stopped = True
+                break
+            budget.record_tool_calls()
+            emit(
+                {
+                    "type": "tool_call",
+                    "node": node_name,
+                    "tool": call.name,
+                    "arguments": call.arguments,
+                    "step": _step + 1,
+                }
+            )
+            result = await tools.execute(call.name, call.arguments, ctx)
+            collected.extend(result.evidence)
+            if result.degraded and result.reason:
+                if node_name == "code_analyst":
+                    budget.flag("code_degraded")
+                    if result.reason == "version_mismatch":
+                        budget.flag("version_mismatch")
+            emit(
+                {
+                    "type": "tool_result",
+                    "node": node_name,
+                    "tool": call.name,
+                    "ok": result.ok,
+                    "evidence_count": len(result.evidence),
+                    "degraded": result.degraded,
+                    "reason": result.reason,
+                }
+            )
+            messages.append(
+                ChatMessage(
+                    role="tool",
+                    tool_call_id=call.id,
+                    content=result.content,
+                )
+            )
+            if result.degraded and result.reason == "code_not_configured":
+                stopped = True
+                break
+        if stopped:
+            break
+    else:
+        budget.flag("step_limit")
+
+    emit(
+        {
+            "type": "progress",
+            "node": node_name,
+            "detail": f"取证完成，共 {len(collected)} 条证据",
+        }
+    )
+    return {"pending_evidence": collected, "errors": errors}
+
+
+__all__ = ["run_react_analyst"]
