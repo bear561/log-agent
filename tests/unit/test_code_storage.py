@@ -26,6 +26,7 @@ from logagent.models.code import (
 )
 from logagent.storage.models import (
     CodeChunk,
+    CodeEmbedding,
     CodeSymbol,
     Repo,
     RepoCommit,
@@ -180,3 +181,84 @@ def test_code_domain_models_construct():
     )
     assert len(result.hits) == 1
     assert result.degraded is False
+
+
+def test_p3b_settings_defaults(monkeypatch):
+    for key in (
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_API_KEY",
+        "RERANK_BASE_URL",
+    ):
+        monkeypatch.delenv(f"LOGAGENT_{key}", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.embedding_provider == "none"
+    assert settings.embedding_base_url is None
+    assert settings.embedding_model == "bge-m3"
+    assert settings.embedding_dimensions == 1024
+    assert settings.embedding_batch_size == 32
+    assert settings.embedding_max_chars == 4000
+    assert settings.rerank_base_url is None
+    assert settings.rerank_max_candidates == 20
+    assert settings.code_search_rrf_k == 60
+    assert settings.code_search_candidate_limit == 50
+
+
+def test_code_embedding_roundtrip_and_unique_chunk_model(session_factory):
+    with session_factory() as session:
+        repo = Repo(
+            tenant_id="t1",
+            name="p/r",
+            provider="generic",
+            url="https://git.example/p/r.git",
+        )
+        session.add(repo)
+        session.flush()
+        rc = RepoCommit(
+            tenant_id="t1", repo_id=repo.id, commit="a" * 40
+        )
+        chunk = CodeChunk(
+            tenant_id="t1",
+            repo_id=repo.id,
+            commit="a" * 40,
+            path="p.py",
+            symbol="m.f",
+            language="python",
+            start_line=1,
+            end_line=2,
+            chunk_kind="symbol",
+            content="def f():\n    pass",
+        )
+        session.add_all([rc, chunk])
+        session.flush()
+        session.add(
+            CodeEmbedding(
+                tenant_id="t1",
+                repo_id=repo.id,
+                commit="a" * 40,
+                chunk_id=chunk.id,
+                model="bge-m3",
+                dimensions=3,
+                embedding=[0.1, 0.25, 0.9],
+            )
+        )
+        session.commit()
+        assert rc.embedded_count == 0
+        row = session.query(CodeEmbedding).one()
+        assert row.embedding == pytest.approx([0.1, 0.25, 0.9])
+        assert row.dimensions == 3
+
+        session.add(
+            CodeEmbedding(
+                tenant_id="t1",
+                repo_id=repo.id,
+                commit="a" * 40,
+                chunk_id=chunk.id,
+                model="bge-m3",
+                dimensions=3,
+                embedding=[0.0, 0.0, 1.0],
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()

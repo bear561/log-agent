@@ -72,6 +72,26 @@ STACKTRACE_PARSES = Counter(
     "Stacktrace parse attempts",
     ["language", "result"],
 )
+CODE_EMBEDDING_JOBS = Counter(
+    "logagent_code_embedding_jobs_total",
+    "Code embedding generation jobs",
+    ["status"],
+)
+CODE_EMBEDDING_DURATION = Histogram(
+    "logagent_code_embedding_duration_seconds",
+    "Code embedding generation duration",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+)
+CODE_RERANK_REQUESTS = Counter(
+    "logagent_code_rerank_requests_total",
+    "Code rerank requests",
+    ["status"],
+)
+CODE_SEARCH_FALLBACK = Counter(
+    "logagent_code_search_fallbacks_total",
+    "Code search degraded fallbacks",
+    ["reason"],
+)
 
 
 def prometheus_asgi_app():
@@ -82,9 +102,13 @@ __all__ = [
     "ALERT_INGESTION",
     "ANALYSIS_RUNS",
     "BUDGET_EXCEEDED",
+    "CODE_EMBEDDING_DURATION",
+    "CODE_EMBEDDING_JOBS",
     "CODE_INDEX_DURATION",
     "CODE_INDEX_JOBS",
     "CODE_INDEX_LAST_READY_TIMESTAMP",
+    "CODE_RERANK_REQUESTS",
+    "CODE_SEARCH_FALLBACK",
     "CODE_SEARCH_LATENCY",
     "HTTP_LATENCY",
     "HTTP_REQUESTS",
