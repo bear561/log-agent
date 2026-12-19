@@ -68,7 +68,7 @@ def load_dataset(dataset_path: str | Path | None = None) -> dict[str, Any]:
     path = (
         Path(dataset_path)
         if dataset_path is not None
-        else Path(__file__).resolve().parent / "data" / "golden_v1.json"
+        else Path(__file__).resolve().parent / "datasets" / "golden_v1.json"
     )
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):

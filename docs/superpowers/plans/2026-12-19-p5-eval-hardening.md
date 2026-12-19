@@ -16,13 +16,13 @@
 ### Task 1: 评测语料、数据集与评测框架
 
 **Files:**
-- Create: `src/logagent/eval/__init__.py`、`corpus.py`、`models.py`、`router.py`、`runner.py`、`load.py`、`data/golden_v1.json`
+- Create: `src/logagent/eval/__init__.py`、`corpus.py`、`models.py`、`router.py`、`runner.py`、`load.py`、`datasets/golden_v1.json`
 - Modify: `scripts/p3_fixtures.py`（改为从 `logagent.eval.corpus` 再导出）
 - Test: `tests/eval/test_eval_gate.py`、`tests/unit/test_load_eval.py`
 
 **Steps:**
 - [x] 迁移/复制 P3 语料到 `eval/corpus.py`（`CorpusRepo`、`CORPUS_QUERIES`、`build_corpus`），`scripts/p3_fixtures.py` 薄封装保持 smoke 兼容。
-- [x] `data/golden_v1.json`：24 条检索 + 6 条事故回放（Java/Python/Go/Node + 共享库 Java/Python，含 stacktrace/log_message/expected_path_suffix）+ 5 个故障用例（llm_unavailable、hypotheses_unavailable、critic_unavailable、log_source_timeout、code_unavailable）。
+- [x] `datasets/golden_v1.json`：24 条检索 + 6 条事故回放（Java/Python/Go/Node + 共享库 Java/Python，含 stacktrace/log_message/expected_path_suffix）+ 5 个故障用例（llm_unavailable、hypotheses_unavailable、critic_unavailable、log_source_timeout、code_unavailable）。
 - [x] `models.py`：`EvalThresholds`（recall 0.7、citation 1.0、groundedness 0.9、root_cause 0.75、fault_tolerance 1.0、max_injection_violations 0）、`GateResult`、`RetrievalCaseResult`、`IncidentCaseResult`、`FaultCaseResult`、`InjectionCheckResult`、`EvalMetrics`、`EvalReport`（`passed` 属性与 `failed_gates`）。
 - [x] `router.py`：确定性 `EvalRouter`（按 prompt 分类处理 plan/log/code/hypotheses/critic；工具调用 resolve_stacktrace 优先、log_search；动态引用证据目录中的证据并写机制 `[ev-xxxx]`）。
 - [x] `runner.py`：`run_evaluation(dataset_path=None, thresholds=None)`：临时目录建语料、SQLite create_all、目录 sync、索引；跑 recall、6 事故回放、5 故障注入、3 注入检查；汇总 metrics/gates/details。

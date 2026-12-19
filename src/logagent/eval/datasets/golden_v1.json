@@ -1,0 +1,105 @@
+{
+  "version": "1",
+  "description": "P5 golden dataset: 24 retrieval queries + 6 synthetic incident replays + 5 fault-injection cases",
+  "retrieval": [
+    {"query": "IllegalStateException coupon expired", "expected_path_suffix": "CouponService.java"},
+    {"query": "coupon expired", "expected_path_suffix": "CouponService.java"},
+    {"query": "CouponService apply", "expected_path_suffix": "CouponService.java"},
+    {"query": "settlement overflow", "expected_path_suffix": "SettlementService.java"},
+    {"query": "SettlementService", "expected_path_suffix": "SettlementService.java"},
+    {"query": "bank gateway timeout", "expected_path_suffix": "charge.py"},
+    {"query": "TimeoutError charge", "expected_path_suffix": "charge.py"},
+    {"query": "refund window closed", "expected_path_suffix": "refund.py"},
+    {"query": "ValueError refund", "expected_path_suffix": "refund.py"},
+    {"query": "context deadline exceeded", "expected_path_suffix": "charge.go"},
+    {"query": "deadline exceeded Charge", "expected_path_suffix": "charge.go"},
+    {"query": "carrier rejected shipment", "expected_path_suffix": "ship.go"},
+    {"query": "Cannot read properties of undefined amount", "expected_path_suffix": "checkout.ts"},
+    {"query": "checkout amount undefined", "expected_path_suffix": "checkout.ts"},
+    {"query": "cart item missing price", "expected_path_suffix": "cart.ts"},
+    {"query": "missing price", "expected_path_suffix": "cart.ts"},
+    {"query": "retry budget exhausted", "expected_path_suffix": "RetryPolicy.java"},
+    {"query": "RetryPolicy", "expected_path_suffix": "RetryPolicy.java"},
+    {"query": "rate limiter queue saturated", "expected_path_suffix": "retry.py"},
+    {"query": "saturated queue", "expected_path_suffix": "retry.py"},
+    {"query": "circuit breaker open", "expected_path_suffix": "circuit.go"},
+    {"query": "breaker open circuit", "expected_path_suffix": "circuit.go"},
+    {"query": "cannot schedule backoff timer", "expected_path_suffix": "backoff.ts"},
+    {"query": "backoff timer", "expected_path_suffix": "backoff.ts"}
+  ],
+  "incidents": [
+    {
+      "id": "java-coupon-expired",
+      "service": "payment-api",
+      "severity": "warning",
+      "title": "HighErrorRate payment-api coupon expired",
+      "alert_name": "HighErrorRate",
+      "summary": "coupon expired IllegalStateException",
+      "log_message": "IllegalStateException: coupon expired at CouponService.apply",
+      "stacktrace": "java.lang.IllegalStateException: coupon expired\n\tat com.acme.pay.CouponService.apply(CouponService.java:6)\n",
+      "expected_path_suffix": "CouponService.java"
+    },
+    {
+      "id": "python-charge-timeout",
+      "service": "payment-api",
+      "severity": "warning",
+      "title": "HighTimeout payment-api bank gateway timeout",
+      "alert_name": "HighTimeout",
+      "summary": "bank gateway timeout in charge",
+      "log_message": "TimeoutError: bank gateway timeout at PaymentService.charge",
+      "stacktrace": "Traceback (most recent call last):\n  File \"src/main/python/pay/charge.py\", line 4, in charge\n    raise TimeoutError(\"bank gateway timeout\")\nTimeoutError: bank gateway timeout\n",
+      "expected_path_suffix": "charge.py"
+    },
+    {
+      "id": "go-charge-deadline",
+      "service": "order-api",
+      "severity": "warning",
+      "title": "HighErrorRate order-api context deadline exceeded",
+      "alert_name": "HighErrorRate",
+      "summary": "context deadline exceeded in order.Charge",
+      "log_message": "errors.New: context deadline exceeded at order.Charge",
+      "stacktrace": "panic: runtime error: invalid memory address\n\ngoroutine 1 [running]:\norder.Charge(0x0)\n\t/app/cmd/order/charge.go:7 +0x1d\n",
+      "expected_path_suffix": "charge.go"
+    },
+    {
+      "id": "node-checkout-undefined",
+      "service": "order-api",
+      "severity": "warning",
+      "title": "HighErrorRate order-api checkout undefined amount",
+      "alert_name": "HighErrorRate",
+      "summary": "Cannot read properties of undefined at checkout",
+      "log_message": "TypeError: Cannot read properties of undefined (reading 'amount') at checkout",
+      "stacktrace": "TypeError: Cannot read properties of undefined (reading 'amount')\n    at checkout (web/checkout.ts:8:11)\n",
+      "expected_path_suffix": "checkout.ts"
+    },
+    {
+      "id": "shared-java-retry-exhausted",
+      "service": "shared-lib",
+      "severity": "warning",
+      "title": "HighErrorRate shared-lib retry budget exhausted",
+      "alert_name": "HighErrorRate",
+      "summary": "retry budget exhausted in RetryPolicy.check",
+      "log_message": "IllegalStateException: retry budget exhausted at RetryPolicy.check",
+      "stacktrace": "java.lang.IllegalStateException: retry budget exhausted\n\tat com.acme.common.RetryPolicy.check(RetryPolicy.java:6)\n",
+      "expected_path_suffix": "RetryPolicy.java"
+    },
+    {
+      "id": "shared-python-rate-limiter",
+      "service": "shared-lib",
+      "severity": "warning",
+      "title": "HighErrorRate shared-lib rate limiter queue saturated",
+      "alert_name": "HighErrorRate",
+      "summary": "rate limiter queue saturated in consume",
+      "log_message": "RuntimeError: rate limiter queue saturated at consume",
+      "stacktrace": "Traceback (most recent call last):\n  File \"lib/retry.py\", line 3, in consume\n    raise RuntimeError(\"rate limiter queue saturated\")\nRuntimeError: rate limiter queue saturated\n",
+      "expected_path_suffix": "retry.py"
+    }
+  ],
+  "faults": [
+    {"id": "llm-all-unavailable", "case_id": "java-coupon-expired", "fault": "llm_unavailable"},
+    {"id": "hypotheses-unavailable", "case_id": "python-charge-timeout", "fault": "hypotheses_unavailable"},
+    {"id": "critic-unavailable", "case_id": "go-charge-deadline", "fault": "critic_unavailable"},
+    {"id": "log-source-timeout", "case_id": "node-checkout-undefined", "fault": "log_source_timeout"},
+    {"id": "code-service-unavailable", "case_id": "shared-java-retry-exhausted", "fault": "code_unavailable"}
+  ]
+}
