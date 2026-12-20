@@ -11,6 +11,7 @@ from __future__ import annotations
 from logagent.config import Settings
 from logagent.sources.base import LogSource
 from logagent.sources.clickhouse import ClickHouseSource
+from logagent.sources.elasticsearch import ElasticsearchSource
 from logagent.sources.fake import FakeSource
 from logagent.sources.file import FileSource
 from logagent.sources.loki import LokiSource
@@ -47,11 +48,28 @@ def build_registry(
                 max_range_hours=settings.clickhouse_max_range_hours,
             )
         )
+    if settings.elasticsearch_url:
+        sources.append(
+            ElasticsearchSource(
+                settings.elasticsearch_url,
+                index=settings.elasticsearch_index,
+                user=settings.elasticsearch_user,
+                password=settings.elasticsearch_password,
+                api_key=settings.elasticsearch_api_key,
+                timeout=settings.elasticsearch_timeout_seconds,
+                max_range_hours=settings.elasticsearch_max_range_hours,
+                timestamp_field=settings.elasticsearch_timestamp_field,
+                service_field=settings.elasticsearch_service_field,
+                level_field=settings.elasticsearch_level_field,
+                message_field=settings.elasticsearch_message_field,
+            )
+        )
     return SourceRegistry(sources, service_router=service_router)
 
 
 __all__ = [
     "ClickHouseSource",
+    "ElasticsearchSource",
     "FakeSource",
     "FileSource",
     "LogSource",
