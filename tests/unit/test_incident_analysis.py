@@ -211,6 +211,7 @@ def _prompt_node(system: str) -> str:
         ("规划器", "plan"),
         ("日志取证分析员", "log_analyst"),
         ("代码取证分析员", "code_analyst"),
+        ("知识取证分析员", "knowledge_analyst"),
         ("根因假设审查员", "critic"),
         ("根因分析员", "hypotheses"),
     ]:
@@ -246,6 +247,12 @@ class _WorkerRouter:
             "code_analyst": [
                 LLMResponse(
                     text="无仓库映射，代码取证降级。",
+                    usage=Usage(tokens_in=10, tokens_out=5),
+                )
+            ],
+            "knowledge_analyst": [
+                LLMResponse(
+                    text="未找到相关 runbook 与历史案例。",
                     usage=Usage(tokens_in=10, tokens_out=5),
                 )
             ],
@@ -366,6 +373,7 @@ def test_worker_analyze_incident_persists_report(
         "plan",
         "log_analyst",
         "code_analyst",
+        "knowledge_analyst",
         "hypotheses",
         "critic",
     }

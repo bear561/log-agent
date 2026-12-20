@@ -21,6 +21,7 @@ from logagent.sources.registry import SourceRegistry
 from logagent.utils.time import utcnow
 
 if TYPE_CHECKING:
+    from logagent.knowledge.services import KnowledgeServices
     from logagent.repos.services import CodeServices
 
 
@@ -44,12 +45,14 @@ class ToolContext:
         now: Callable[[], datetime] = utcnow,
         code: CodeServices | None = None,
         evidence_prefix: str = "ev",
+        knowledge: KnowledgeServices | None = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.registry = registry
         self.settings = settings
         self.now = now
         self.code = code
+        self.knowledge = knowledge
         self.evidence_prefix = evidence_prefix or "ev"
         self._evidence_counter = 0
 

@@ -12,6 +12,7 @@ from logagent.graph.nodes.code_analyst import make_code_analyst_node
 from logagent.graph.nodes.finalize import make_finalize_node
 from logagent.graph.nodes.human_review import make_human_review_node
 from logagent.graph.nodes.hypotheses import make_generate_hypotheses_node
+from logagent.graph.nodes.knowledge_analyst import make_knowledge_analyst_node
 from logagent.graph.nodes.log_analyst import make_log_analyst_node
 from logagent.graph.nodes.merge import make_merge_evidence_node
 from logagent.graph.nodes.plan import make_plan_node
@@ -23,6 +24,7 @@ __all__ = [
     "make_finalize_node",
     "make_generate_hypotheses_node",
     "make_human_review_node",
+    "make_knowledge_analyst_node",
     "make_log_analyst_node",
     "make_merge_evidence_node",
     "make_plan_node",

@@ -30,6 +30,7 @@ from logagent.graph import (
 )
 from logagent.graph.state import AgentState
 from logagent.im.bot import reply_to_im_if_requested
+from logagent.knowledge.services import build_knowledge_services
 from logagent.llm.router import ModelRouter
 from logagent.observability.metrics import ANALYSIS_RUNS, BUDGET_EXCEEDED
 from logagent.prompts import PROMPT_VERSION
@@ -138,6 +139,9 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
         ),
         settings=settings,
         code=build_code_services(
+            settings, session_scope_factory=session_scope
+        ),
+        knowledge=build_knowledge_services(
             settings, session_scope_factory=session_scope
         ),
     )
