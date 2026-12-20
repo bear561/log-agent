@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
+  <title>logagent 控制台</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">LA</span>
+      <div>
+        <h1>logagent</h1>
+        <p>事件诊断控制台</p>
+      </div>
+    </div>
+    <form id="connection-form" class="connection" autocomplete="off">
+      <label>
+        <span>租户</span>
+        <input id="tenant-input" name="tenant" type="text" placeholder="default" maxlength="64">
+      </label>
+      <label>
+        <span>API Token</span>
+        <input id="token-input" name="token" type="password" placeholder="未配置可留空" autocomplete="off" maxlength="256">
+      </label>
+      <button type="submit" class="btn btn-secondary">应用连接</button>
+    </form>
+  </header>
+
+  <main class="layout">
+    <nav class="tabs" role="tablist" aria-label="功能视图">
+      <button type="button" class="tab active" id="tab-incidents" role="tab" data-view="incidents">事故与报告</button>
+      <button type="button" class="tab" id="tab-chat" role="tab" data-view="chat">对话排查</button>
+    </nav>
+
+    <section id="view-incidents" class="view" role="tabpanel">
+      <div class="toolbar">
+        <div class="filters">
+          <label>
+            <span>状态</span>
+            <select id="status-filter">
+              <option value="">全部</option>
+              <option value="open">open</option>
+              <option value="analyzing">analyzing</option>
+              <option value="analyzed">analyzed</option>
+              <option value="acknowledged">acknowledged</option>
+              <option value="closed">closed</option>
+            </select>
+          </label>
+          <button type="button" class="btn" id="refresh-incidents">刷新列表</button>
+        </div>
+        <span id="incident-count" class="muted" aria-live="polite"></span>
+      </div>
+      <div class="grid">
+        <aside class="panel list-panel" aria-label="事故列表">
+          <h2>事故列表</h2>
+          <div id="incident-list" class="incident-list"></div>
+        </aside>
+        <article class="panel detail-panel" aria-live="polite">
+          <div id="incident-detail">
+            <p class="detail-empty">选择左侧事故查看报告、假设与证据。</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="view-chat" class="view hidden" role="tabpanel">
+      <form id="chat-form" class="panel chat-form">
+        <h2>对话式排查</h2>
+        <label class="field">
+          <span>问题</span>
+          <textarea id="chat-question" rows="3" maxlength="4000" required placeholder="例如：payment-api 最近为什么支付超时？"></textarea>
+        </label>
+        <div class="form-row">
+          <label class="field">
+            <span>服务（可选）</span>
+            <input id="chat-service" type="text" maxlength="255" placeholder="payment-api">
+          </label>
+          <label class="field">
+            <span>时间窗（可选）</span>
+            <input id="chat-since" type="text" maxlength="64" placeholder="2h">
+          </label>
+          <button type="submit" class="btn btn-primary" id="chat-submit">开始排查</button>
+        </div>
+      </form>
+      <div id="chat-status" class="status-line" aria-live="polite"></div>
+      <section id="chat-result" class="panel chat-result hidden" aria-live="polite"></section>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

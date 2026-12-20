@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0~P6 已全部完成（基础设施、LangGraph 编排、告警闭环、代码情报、混合检索、代码感知 RCA、评测加固、生产上线准备），下一步进入 P7 持续迭代（Web 控制台/IM 机器人/更多适配器）。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台 `/console/`、IM 机器人、Loki/ClickHouse 日志源）已完成，后续 P7b 方向见路线图。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -176,6 +176,20 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_API_GRACEFUL_SHUTDOWN_SECONDS` | `30` | uvicorn 优雅关闭等待秒数（与 K8s `terminationGracePeriodSeconds` 配合，P6） |
 | `LOGAGENT_WORKER_MAX_JOBS` | `10` | Arq Worker 并发任务上限（P6） |
 | `LOGAGENT_WORKER_JOB_COMPLETION_WAIT_SECONDS` | `30` | Worker 收到 SIGTERM 后等待在途任务完成的秒数（P6） |
+| `LOGAGENT_IM_BOT_SECRET` | 空 | IM 入站 Webhook HMAC 密钥（`X-Logagent-Timestamp/Signature`；生产必填，开发留空跳过并审计） |
+| `LOGAGENT_IM_REPLY_WEBHOOK_URL` | 空 | IM 机器人结论回复的出站 Webhook 地址（未配置则不回复） |
+| `LOGAGENT_IM_REPLY_TIMEOUT_SECONDS` | `10` | IM 回复投递超时 |
+| `LOGAGENT_LOKI_BASE_URL` | 空 | Loki 基础地址（如 `http://loki:3100`），设置后注册 `loki` 日志源 |
+| `LOGAGENT_LOKI_TENANT_ID` | 空 | Loki 多租户头 `X-Scope-OrgID` |
+| `LOGAGENT_LOKI_TOKEN` | 空 | Loki Bearer Token（可选） |
+| `LOGAGENT_LOKI_TIMEOUT_SECONDS` | `10` | Loki 请求超时 |
+| `LOGAGENT_LOKI_MAX_RANGE_HOURS` | `168` | Loki 查询时间窗上限 |
+| `LOGAGENT_CLICKHOUSE_URL` | 空 | ClickHouse HTTP 地址（如 `http://clickhouse:8123`），设置后注册 `clickhouse` 日志源 |
+| `LOGAGENT_CLICKHOUSE_DATABASE` | `default` | ClickHouse 数据库（标识符白名单校验） |
+| `LOGAGENT_CLICKHOUSE_TABLE` | `logs` | ClickHouse 日志表（标识符白名单校验） |
+| `LOGAGENT_CLICKHOUSE_USER` / `_PASSWORD` | 空 | ClickHouse 只读用户凭据（经请求头传递，不进 URL/错误） |
+| `LOGAGENT_CLICKHOUSE_TIMEOUT_SECONDS` | `10` | ClickHouse 请求超时 |
+| `LOGAGENT_CLICKHOUSE_MAX_RANGE_HOURS` | `168` | ClickHouse 查询时间窗上限 |
 
 ## 使用
 
@@ -494,6 +508,46 @@ uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump --
 uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
 ```
 
+### Web 控制台 / IM 机器人 / 扩展日志源（P7a）
+
+**Web 控制台**：API 直接托管离线可用的单页控制台，无需 Node 构建：
+
+- 地址：`http://<api-host>:8000/console/`（根路径 `/` 的 JSON 也返回 `console` 链接）。
+- 顶部填写租户（`X-Tenant-Id`）与 API Token（`LOGAGENT_API_TOKEN`，可选），存于 `sessionStorage`。
+- 「事故与报告」：状态筛选/刷新事故列表；查看详情（报告摘要、影响、置信度、缺失证据、假设与验证、证据目录）；可触发/重跑分析、在 `analyzing + needs_human` 时提交人工确认、提交反馈并查看反馈历史。
+- 「对话排查」：提交问题/服务/时间窗 → `POST /v1/chat` → 轮询结果并展示答案、引用、置信度、建议与缺失证据。
+- 安全：严格 CSP meta（仅 `'self'`）、无外链/CDN/内联脚本，全部动态内容通过 `textContent` 渲染。
+
+**IM 机器人**：`POST /v1/im/{provider}`（`generic` / `slack`）接收文本问题并异步复用对话排查：
+
+- 入站鉴权：配置 `LOGAGENT_IM_BOT_SECRET` 时校验 `X-Logagent-Timestamp` + `X-Logagent-Signature`（算法同告警 Webhook）；生产未配置返回 503，开发环境跳过并审计 `im.signature_skipped`。`X-Tenant-Id` 指定租户。
+- `generic` 载荷：`{"text": "...", "conversation_id": "room-1", "user": "alice", "service": "payment-api", "since": "1h"}`（`service`/`since` 可选）。
+- `slack`：支持 `url_verification` 握手返回 `challenge`；支持 `{"event": {"type": "message", "text": "...", "channel": "C1", "user": "U1"}}`；自动忽略 bot 自身消息并剥离 `<@U...>` 提及。
+- 流程：创建 `AgentRun(kind="im", input.im_reply)` → 入队 `run_chat`（202 返回 `run_id`）→ 完成后回复文本经 `LOGAGENT_IM_REPLY_WEBHOOK_URL` 投递（Slack 发 `{channel, text}`，generic 发 `IMReply` JSON；失败仅记 warning 不影响运行结果；回复经脱敏/截断，失败运行返回通用提示不泄漏内部错误）。
+- 示例：
+
+```bash
+BODY='{"text":"payment-api 为什么超时？","conversation_id":"room-1","user":"alice"}'
+TS=$(date +%s)
+SIG="sha256=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$LOGAGENT_IM_BOT_SECRET" -r | cut -d' ' -f1)"
+curl -X POST http://localhost:8000/v1/im/generic \
+  -H "Content-Type: application/json" -H "X-Tenant-Id: default" \
+  -H "X-Logagent-Timestamp: $TS" -H "X-Logagent-Signature: $SIG" \
+  -d "$BODY"
+```
+
+**Loki 日志源**（`LOGAGENT_LOKI_BASE_URL` 设置后自动注册为 `loki`）：
+
+- 内部 DSL → LogQL：`{service=~"a|b", level=~"error|warn"}` + 每个关键词 `|~ "(?i)..."`（只由 DSL 生成，不接受外部 LogQL）；`query_range` 查询后客户端执行 `apply_query` 完成字段过滤/排序/精确 limit；`log_aggregate` 在拉取结果后本地聚合。
+- 约定标签默认 `service` / `level` / `host`，额外标签与 JSON 日志解析后的 `attrs` 进入事件属性；`trace_id` 标签优先；`id=loki:<ns>:<line sha1 前 8 位>`。
+- 支持 `LOGAGENT_LOKI_TENANT_ID`、`LOGAGENT_LOKI_TOKEN`（Bearer，均不进 URL/错误）；`/ready` 作为健康检查；超时间窗抛错并受 `max_range_hours` 限制。
+
+**ClickHouse 日志源**（`LOGAGENT_CLICKHOUSE_URL` 设置后自动注册为 `clickhouse`）：
+
+- HTTP 接口 `POST {url}/?database=...&default_format=JSONEachRow&param_...`；表约定列：`id, ts DateTime64(3), service, level, message, trace_id, host, attrs String(JSON)`。
+- 内部 DSL → 参数化只读 SQL：时间窗 `toDateTime64`、服务/级别 `IN`、关键词 `positionCaseInsensitive`、`FieldFilter`（EQ/NE/CONTAINS/PREFIX/IN/RANGE；`attrs.*` 走 `JSONExtractString`）；库/表/字段标识符正则白名单校验，禁止拼接原始 SQL；`log_aggregate` 使用 `GROUP BY` 计数。
+- 凭据经 `X-ClickHouse-User`/`X-ClickHouse-Key` 头传递；`/ping` 返回 `Ok.` 作为健康检查；错误消息只含 HTTP 状态或异常类型。
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -514,6 +568,8 @@ uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
 | `/v1/incidents/{id}/analyze` | POST | 触发/重跑告警根因分析（202，入队 `analyze_incident`） |
 | `/v1/incidents/{id}/review` | POST | 提交人工确认 `approved/rejected`，恢复被中断的分析 |
 | `/v1/incidents/{id}/feedback` | POST/GET | 提交/查询报告人工反馈（`correct/partial/wrong` + 原因） |
+| `/v1/im/{provider}` | POST | IM 机器人入站（`generic`/`slack`，HMAC 验签，202 入队对话排查） |
+| `/console/` | GET | Web 控制台（静态页面，同源调用上述 API） |
 | `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |
 | `/v1/catalog/services` | GET | 列出服务目录（可选 include_inactive） |
 | `/v1/catalog/sync` | POST | 从 YAML 目录同步服务目录 |
@@ -538,6 +594,8 @@ log-agent/
 │   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库/分析持久化
 │   ├── eval/              P5 评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
 │   ├── ops/               P6 运维工具：备份恢复、发布后校验
+│   ├── im/                P7a IM 机器人：消息归一化与结论回复投递
+│   ├── web/static/        P7a Web 控制台静态资源（index.html/app.js/styles.css）
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
 │   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥 + 通知重试
@@ -621,8 +679,8 @@ uv run alembic upgrade head
 | P4 | 代码感知根因：并行日志/代码取证、证据合并、假设与 Critic 验证、人工中断、告警分析闭环 | ✅ 完成 |
 | P5 | 评测与加固：30 条 golden 评测/CI 门禁、反馈闭环、指标、红队与故障注入、负载基线 | ✅ 完成 |
 | P6 | 生产上线：Docker 镜像、Kustomize 清单、迁移 Job、备份恢复、灰度回滚、值班/容量/SLO 手册 | ✅ 完成 |
-| P7 | Web 控制台、IM 机器人、更多日志源适配器与语言、持续优化 | 下一步 |
-| P7 | Web 控制台、IM 机器人、更多日志源与语言 | 计划中 |
+| P7a | Web 控制台（`/console/`）、IM 机器人（generic/slack）、Loki 与 ClickHouse 日志源 | ✅ 完成 |
+| P7b | 向量化 runbook/case memory、更多代码语言与堆栈解析、ES/OpenSearch、多 Agent 协作优化 | 计划中 |
 
 ## 设计约定
 

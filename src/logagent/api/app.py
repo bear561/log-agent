@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 
 from logagent import __version__
 from logagent.api.routes import (
@@ -19,6 +21,7 @@ from logagent.api.routes import (
     catalog,
     chat,
     health,
+    im,
     incidents,
     repos,
     sources,
@@ -31,6 +34,8 @@ from logagent.observability.metrics import (
     prometheus_asgi_app,
 )
 from logagent.observability.tracing import setup_tracing
+
+_WEB_CONSOLE_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 
 
 def create_app() -> FastAPI:
@@ -69,13 +74,24 @@ def create_app() -> FastAPI:
     app.include_router(catalog.router)
     app.include_router(repos.router)
     app.include_router(chat.router)
+    app.include_router(im.router)
     app.mount("/metrics", prometheus_asgi_app())
+    app.mount(
+        "/console",
+        StaticFiles(directory=str(_WEB_CONSOLE_DIR), html=True),
+        name="console",
+    )
 
     setup_tracing(app)
 
     @app.get("/", include_in_schema=False)
     async def index() -> dict[str, str]:
-        return {"name": settings.app_name, "version": __version__, "docs": "/docs"}
+        return {
+            "name": settings.app_name,
+            "version": __version__,
+            "docs": "/docs",
+            "console": "/console/",
+        }
 
     return app
 

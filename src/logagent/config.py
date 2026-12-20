@@ -119,6 +119,25 @@ class Settings(BaseSettings):
         "never", "critical", "high", "warning"
     ] = "critical"
 
+    # P7a IM 机器人
+    im_bot_secret: str | None = None
+    im_reply_webhook_url: str | None = None
+    im_reply_timeout_seconds: float = 10.0
+
+    # P7a 日志源扩展：Loki / ClickHouse（默认关闭）
+    loki_base_url: str | None = None
+    loki_tenant_id: str | None = None
+    loki_token: str | None = None
+    loki_timeout_seconds: float = 10.0
+    loki_max_range_hours: int = 168
+    clickhouse_url: str | None = None
+    clickhouse_database: str = "default"
+    clickhouse_table: str = "logs"
+    clickhouse_user: str | None = None
+    clickhouse_password: str | None = None
+    clickhouse_timeout_seconds: float = 10.0
+    clickhouse_max_range_hours: int = 168
+
     # 可观测性
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"

@@ -29,6 +29,7 @@ from logagent.graph import (
     run_config,
 )
 from logagent.graph.state import AgentState
+from logagent.im.bot import reply_to_im_if_requested
 from logagent.llm.router import ModelRouter
 from logagent.observability.metrics import ANALYSIS_RUNS, BUDGET_EXCEEDED
 from logagent.prompts import PROMPT_VERSION
@@ -185,6 +186,21 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
         job_try = ctx.get("job_try", 1)
         if status == "succeeded" or job_try >= ctx.get("max_tries", 3):
             await sink.publish({"type": "done", "status": status})
+        try:
+            await reply_to_im_if_requested(
+                settings,
+                run.get("input") or {},
+                run_id,
+                output=output,
+                error=error,
+                status=status,
+            )
+        except Exception as exc:
+            logger.warning(
+                "im.reply_unexpected_error",
+                run_id=run_id,
+                error_type=type(exc).__name__,
+            )
         await sink.aclose()
         await router.aclose()
 
