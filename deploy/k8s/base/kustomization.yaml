@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: logagent
+resources:
+  - namespace.yaml
+  - config.yaml
+  - data.yaml
+  - app.yaml
+  - backup.yaml
+# 镜像仓库与具体 tag（commit sha）由 overlays/staging|prod|canary 的 images 指定。
