@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0 基础设施、P1 LangGraph 编排核心、P2 告警闭环、P3a 结构化代码情报、P3b 向量与混合检索、P4 代码感知根因分析、P5 评测与加固已完成，下一步进入 P6 生产上线。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0~P6 已全部完成（基础设施、LangGraph 编排、告警闭环、代码情报、混合检索、代码感知 RCA、评测加固、生产上线准备），下一步进入 P7 持续迭代（Web 控制台/IM 机器人/更多适配器）。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -172,6 +172,10 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_CODE_SEARCH_CANDIDATE_LIMIT` | `50` | FTS / 向量每路候选上限 |
 | `LOGAGENT_CRITIC_MAX_ROUNDS` | `1` | Critic 判定需补充取证时的最大回边轮数（P4） |
 | `LOGAGENT_HUMAN_REVIEW_SEVERITY` | `critical` | 告警分析触发人工确认的最低严重级别：`never` / `warning` / `high` / `critical`（P4） |
+| `LOGAGENT_LOG_JSON` | `false` | 生产启用结构化 JSON 日志（K8s ConfigMap 默认 `true`，P6） |
+| `LOGAGENT_API_GRACEFUL_SHUTDOWN_SECONDS` | `30` | uvicorn 优雅关闭等待秒数（与 K8s `terminationGracePeriodSeconds` 配合，P6） |
+| `LOGAGENT_WORKER_MAX_JOBS` | `10` | Arq Worker 并发任务上限（P6） |
+| `LOGAGENT_WORKER_JOB_COMPLETION_WAIT_SECONDS` | `30` | Worker 收到 SIGTERM 后等待在途任务完成的秒数（P6） |
 
 ## 使用
 
@@ -458,6 +462,38 @@ P5 补齐上线前的评测门禁、反馈闭环、安全/故障注入验证与�
 
 - `uv run python scripts/load_test.py`（默认 1000 告警 / 50 指纹）：去重率 **0.95**、事故 **50**、通知 **50**、P50 ≈ 1.1ms、P95 ≈ 1.4ms（SQLite 内存库），门禁：去重率 ≥ 0.9、事故数 ≤ groups、P95 ≤ 500ms。
 
+### 生产上线准备（P6）
+
+P6 交付可构建镜像、Kustomize 生产清单、备份恢复工具、发布校验脚本与运维手册：
+
+- **镜像**：[Dockerfile](Dockerfile) 多阶段（`python:3.11-slim` + `uv sync --frozen --no-dev`），runtime 安装 `git` 与 `postgresql-client-16`，非 root `uid=10001`，含 `HEALTHCHECK` 与优雅关闭参数；API/Worker/迁移/备份共用同一镜像，通过 command 区分（Worker `arq logagent.worker.main.WorkerSettings`、迁移 `alembic upgrade head`、备份 `python scripts/backup_postgres.py`）。
+- **K8s（Kustomize）**：`deploy/k8s/base`（namespace、ServiceAccount/ConfigMap/Secret 占位、API/Worker Deployment、迁移 Job、PDB、Ingress、pgvector Postgres/Redis requirepass/MinIO StatefulSet、备份 CronJob/PVC、MinIO 版本化初始化 Job）与 `overlays/{staging,prod,canary}`；API/Worker 具备 startup/readiness/liveness 探针、`maxUnavailable: 0` 滚动、资源 requests/limits、只读根文件系统 + `/tmp` emptyDir、非 root 安全上下文、宽限 60s/120s。
+  - 渲染校验：`kubectl kustomize deploy/k8s/overlays/prod`（base/staging/prod/canary 均已通过 `kubectl kustomize`；prod API 3 副本、Worker 2 副本，canary overlay 附带 `logagent-api-canary` 1 副本）。
+- **备份恢复**：[src/logagent/ops/backup.py](src/logagent/ops/backup.py) + `scripts/backup_postgres.py` / `scripts/restore_postgres.py`：pg_dump custom 格式、`.sha256` 边车、保留轮转（默认 7 份）、恢复前强制校验、`--verify-only`；DSN 密码经 `PGPASSWORD` 环境变量传递、不进 argv/错误消息；`scripts/configure_minio_versioning.sh` 与 `logagent-minio-init` Job 开启 MinIO 版本化。
+- **发布校验**：`scripts/verify_deploy.py --base-url <url> [--expect-version <ver>]` 检查 `/healthz`、`/readyz`、`/metrics` 与版本；失败非零退出。
+- **灰度/回滚**：prod 滚动发布 + canary overlay 引流观察，异常时 `kubectl rollout undo` 或切回旧 tag；数据库迁移采用 expand/contract 向前修复，不自动 downgrade。
+- **运维文档**：〔值班手册](docs/runbooks/oncall.md) · 〔发布/灰度/回滚](docs/runbooks/release.md) · 〔备份恢复](docs/runbooks/backup-restore.md) · 〔容量与 SLO](docs/runbooks/capacity.md)。
+- **SLO**：API 可用性 99.9%、非 LLM P95 ≤ 2s、告警入库 P95 ≤ 500ms、分析完成率 ≥ 99%、代码索引新鲜度 ≤ 24h、评测门禁 100% 通过、RPO ≤ 24h（托管 PITR 可降至 ≤ 5m）、RTO ≤ 2h。
+- **演练记录（2026-12-20）**：`docker build -t logagent:p6-local .` 成功，容器内确认 `uid=10001` 且含 `git`/`pg_dump 16.16`/`alembic`；使用临时 `postgres:16` 容器完成真实备份→删表→`--verify-only`→恢复→3 行数据核对通过。
+
+```bash
+# 镜像构建
+docker build -t registry.example.com/logagent:$(git rev-parse --short HEAD) .
+
+# 生产渲染与迁移（镜像 tag 替换为 commit sha 后）
+kubectl kustomize deploy/k8s/overlays/prod > /tmp/logagent-prod.yaml
+kubectl -n logagent delete job logagent-migrate --ignore-not-found
+kubectl apply -k deploy/k8s/overlays/staging   # 或 prod / canary
+
+# 发布后校验
+uv run python scripts/verify_deploy.py --base-url https://logagent.example.com --expect-version 0.1.0
+
+# 备份与恢复
+uv run python scripts/backup_postgres.py --backup-dir ./backups --keep 7
+uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump --verify-only
+uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
+```
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -501,6 +537,7 @@ log-agent/
 │   ├── catalog/           服务目录加载、同步与部署 commit 解析
 │   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库/分析持久化
 │   ├── eval/              P5 评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
+│   ├── ops/               P6 运维工具：备份恢复、发布后校验
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
 │   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥 + 通知重试
@@ -518,7 +555,10 @@ log-agent/
 │   ├── graph/             图测试（mock LLM：路由/预算/引用/检查点恢复/故障注入）
 │   ├── security/          红队测试（包裹逃逸/提示词护栏/工具白名单）
 │   └── eval/              离线评测门禁测试
-├── scripts/               冒烟（smoke_p1..p3b）、eval_gate.py、load_test.py
+├── scripts/               冒烟（smoke_p1..p3b）、eval_gate.py、load_test.py、backup/restore、verify_deploy
+├── deploy/k8s/            Kustomize base（API/Worker/Job/数据组件/备份）与 staging/prod/canary overlays
+├── docs/runbooks/         值班/发布回滚/备份恢复/容量与 SLO 手册
+├── Dockerfile             P6 多阶段生产镜像（非 root、含 git 与 pg16 客户端）
 ├── .github/workflows/     CI 门禁（lint/mypy/pytest/eval/load）
 ├── migrations/            Alembic 迁移
 ├── plan.md                架构与实施规划
@@ -580,7 +620,8 @@ uv run alembic upgrade head
 | P3b | 向量检索（pgvector + 本地 embedding + RRF 混合检索 + reranker） | ✅ 完成 |
 | P4 | 代码感知根因：并行日志/代码取证、证据合并、假设与 Critic 验证、人工中断、告警分析闭环 | ✅ 完成 |
 | P5 | 评测与加固：30 条 golden 评测/CI 门禁、反馈闭环、指标、红队与故障注入、负载基线 | ✅ 完成 |
-| P6 | K8s 部署、备份恢复、灰度与值班手册 | 下一步 |
+| P6 | 生产上线：Docker 镜像、Kustomize 清单、迁移 Job、备份恢复、灰度回滚、值班/容量/SLO 手册 | ✅ 完成 |
+| P7 | Web 控制台、IM 机器人、更多日志源适配器与语言、持续优化 | 下一步 |
 | P7 | Web 控制台、IM 机器人、更多日志源与语言 | 计划中 |
 
 ## 设计约定
