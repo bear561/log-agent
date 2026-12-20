@@ -78,6 +78,7 @@ def serve(
         host=host or settings.api_host,
         port=port or settings.api_port,
         reload=reload,
+        timeout_graceful_shutdown=settings.api_graceful_shutdown_seconds,
     )
 
 

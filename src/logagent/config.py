@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     api_token: str | None = None
+    api_graceful_shutdown_seconds: int = 30
+    log_json: bool = False
 
     database_url: str = "postgresql+psycopg://logagent:logagent@localhost:5432/logagent"
     redis_url: str = "redis://localhost:6379/0"
@@ -67,6 +69,8 @@ class Settings(BaseSettings):
     checkpointer: Literal["postgres", "memory"] = "postgres"
     run_event_ttl_seconds: int = 3600
     worker_job_timeout_seconds: int = 600
+    worker_max_jobs: int = 10
+    worker_job_completion_wait_seconds: int = 30
 
     # P2 告警闭环
     webhook_secret: str | None = None

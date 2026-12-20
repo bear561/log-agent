@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: logagent
+  labels:
+    app.kubernetes.io/name: logagent
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logagent-config
+  labels:
+    app.kubernetes.io/name: logagent
+data:
+  LOGAGENT_ENVIRONMENT: "prod"
+  LOGAGENT_LOG_LEVEL: "INFO"
+  LOGAGENT_LOG_JSON: "true"
+  LOGAGENT_API_HOST: "0.0.0.0"
+  LOGAGENT_API_PORT: "8000"
+  LOGAGENT_API_GRACEFUL_SHUTDOWN_SECONDS: "30"
+  LOGAGENT_CHECKPOINTER: "postgres"
+  LOGAGENT_FAKE_SOURCE_ENABLED: "false"
+  LOGAGENT_NOTIFICATION_CHANNELS: '["log"]'
+  LOGAGENT_REPO_CACHE_DIR: "/data/repos"
+  LOGAGENT_CATALOG_DIR: "/data/catalog"
+  LOGAGENT_WORKER_MAX_JOBS: "10"
+  LOGAGENT_WORKER_JOB_COMPLETION_WAIT_SECONDS: "30"
+  LOGAGENT_HUMAN_REVIEW_SEVERITY: "critical"
+  LOGAGENT_CRITIC_MAX_ROUNDS: "1"
+---
+# 示例文件：所有值均为占位符。生产用 SealedSecrets/Vault/ExternalSecrets 注入真实值，
+# 不要把包含真实密钥的 Secret 提交到 Git。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: logagent-secrets
+  labels:
+    app.kubernetes.io/name: logagent
+type: Opaque
+stringData:
+  LOGAGENT_DATABASE_URL: "REPLACE_ME"
+  LOGAGENT_REDIS_URL: "REPLACE_ME"
+  LOGAGENT_API_TOKEN: "REPLACE_ME"
+  LOGAGENT_LLM_API_KEY: "REPLACE_ME"
+  LOGAGENT_LLM_MODEL: "REPLACE_ME"
+  LOGAGENT_LLM_BASE_URL: "REPLACE_ME"
+  LOGAGENT_WEBHOOK_SECRET: "REPLACE_ME"
+  LOGAGENT_NOTIFY_WEBHOOK_SECRET: "REPLACE_ME"
+  LOGAGENT_EMBEDDING_API_KEY: "REPLACE_ME"
+  LOGAGENT_RERANK_API_KEY: "REPLACE_ME"
+  POSTGRES_USER: "REPLACE_ME"
+  POSTGRES_PASSWORD: "REPLACE_ME"
+  POSTGRES_DB: "REPLACE_ME"
+  REDIS_PASSWORD: "REPLACE_ME"
+  MINIO_ROOT_USER: "REPLACE_ME"
+  MINIO_ROOT_PASSWORD: "REPLACE_ME"

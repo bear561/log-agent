@@ -1,0 +1,33 @@
+# Git / VCS
+.git
+.gitignore
+.github
+
+# Local secrets & runtime data
+.env
+.env.*
+data/
+catalog/
+backups/
+*.dump
+*.sha256
+
+# Python env & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Tests, docs, local IDE & deploy manifests
+tests/
+docs/
+deploy/
+plan.md
+.vscode/
+.idea/
+.superpowers/

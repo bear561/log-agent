@@ -35,7 +35,7 @@ from logagent.observability.tracing import setup_tracing
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, json_output=settings.log_json)
 
     app = FastAPI(
         title="logagent",

@@ -9,9 +9,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 
 import redis.asyncio as aioredis
+import structlog
 from arq import cron
 from arq.connections import RedisSettings
 
@@ -49,6 +51,8 @@ from logagent.worker.notifications import (
 
 # 必须在 arq 创建事件循环前执行（Windows 上的 psycopg 异步）。
 use_selector_event_loop()
+
+logger = structlog.get_logger(__name__)
 
 
 def _load_run(run_id: str) -> dict[str, Any] | None:
@@ -185,6 +189,20 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
         await router.aclose()
 
 
+async def _on_worker_startup(ctx: dict[str, Any]) -> None:
+    settings = get_settings()
+    logger.info(
+        "worker.startup",
+        pid=os.getpid(),
+        max_jobs=settings.worker_max_jobs,
+        job_completion_wait=settings.worker_job_completion_wait_seconds,
+    )
+
+
+async def _on_worker_shutdown(ctx: dict[str, Any]) -> None:
+    logger.info("worker.shutdown_complete", pid=os.getpid())
+
+
 class WorkerSettings:
     """Arq 入口：``uv run arq logagent.worker.main.WorkerSettings``。"""
 
@@ -199,6 +217,12 @@ class WorkerSettings:
     job_timeout = get_settings().worker_job_timeout_seconds
     max_tries = 3
     keep_result = 3600
+    max_jobs = get_settings().worker_max_jobs
+    job_completion_wait = (
+        get_settings().worker_job_completion_wait_seconds
+    )
+    on_startup = _on_worker_startup
+    on_shutdown = _on_worker_shutdown
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
 
 
