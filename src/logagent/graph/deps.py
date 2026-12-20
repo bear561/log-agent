@@ -18,10 +18,12 @@ from logagent.llm.router import ModelRouter
 from logagent.sources.registry import SourceRegistry
 from logagent.tools.base import ToolRegistry
 from logagent.tools.code_tools import build_code_tools
+from logagent.tools.knowledge_tools import build_knowledge_tools
 from logagent.tools.log_tools import build_log_tools
 from logagent.utils.time import utcnow
 
 if TYPE_CHECKING:
+    from logagent.knowledge.services import KnowledgeServices
     from logagent.repos.services import CodeServices
 
 
@@ -34,12 +36,16 @@ class GraphDeps:
     settings: Settings
     now: Callable[[], datetime] = field(default=utcnow)
     code: CodeServices | None = None
+    knowledge: KnowledgeServices | None = None
 
     def tool_registry(self) -> ToolRegistry:
         return ToolRegistry(build_log_tools())
 
     def code_tool_registry(self) -> ToolRegistry:
         return ToolRegistry(build_code_tools())
+
+    def knowledge_tool_registry(self) -> ToolRegistry:
+        return ToolRegistry(build_knowledge_tools())
 
 
 __all__ = ["GraphDeps"]

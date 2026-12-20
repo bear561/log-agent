@@ -57,6 +57,8 @@ _FRAME_LANGUAGE_COMPAT: dict[str, set[str]] = {
     "python": {"python"},
     "go": {"go"},
     "node": {"node", "typescript", "javascript"},
+    "rust": {"rust"},
+    "csharp": {"csharp"},
 }
 
 

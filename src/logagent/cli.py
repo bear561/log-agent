@@ -20,6 +20,7 @@ from logagent import __version__
 from logagent.catalog.loader import CatalogLoadError
 from logagent.catalog.sync import CatalogSyncService
 from logagent.config import get_settings
+from logagent.knowledge.services import build_knowledge_services
 from logagent.llm.redact import redact
 from logagent.models.log import LogEvent, LogQuery
 from logagent.repos.indexer.pipeline import RepoIndexer
@@ -199,6 +200,9 @@ def chat(
             ),
             settings=settings,
             code=build_code_services(
+                settings, session_scope_factory=session_scope
+            ),
+            knowledge=build_knowledge_services(
                 settings, session_scope_factory=session_scope
             ),
         )

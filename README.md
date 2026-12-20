@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台 `/console/`、IM 机器人、Loki/ClickHouse 日志源）已完成，后续 P7b 方向见路线图。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）与 **P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）已完成。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -190,6 +190,18 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_CLICKHOUSE_USER` / `_PASSWORD` | 空 | ClickHouse 只读用户凭据（经请求头传递，不进 URL/错误） |
 | `LOGAGENT_CLICKHOUSE_TIMEOUT_SECONDS` | `10` | ClickHouse 请求超时 |
 | `LOGAGENT_CLICKHOUSE_MAX_RANGE_HOURS` | `168` | ClickHouse 查询时间窗上限 |
+| `LOGAGENT_ELASTICSEARCH_URL` | 空 | Elasticsearch/OpenSearch 地址（如 `http://es:9200`），设置后注册 `elasticsearch` 日志源 |
+| `LOGAGENT_ELASTICSEARCH_INDEX` | `logs` | 索引/别名（允许 `logs-*` 通配；白名单校验） |
+| `LOGAGENT_ELASTICSEARCH_USER` / `_PASSWORD` | 空 | Basic 认证（与 API Key 二选一，仅放请求头） |
+| `LOGAGENT_ELASTICSEARCH_API_KEY` | 空 | `Authorization: ApiKey <key>`（优先于 Basic） |
+| `LOGAGENT_ELASTICSEARCH_TIMEOUT_SECONDS` | `10` | 请求超时 |
+| `LOGAGENT_ELASTICSEARCH_MAX_RANGE_HOURS` | `168` | 查询时间窗上限 |
+| `LOGAGENT_ELASTICSEARCH_TIMESTAMP_FIELD` | `@timestamp` | 时间字段 |
+| `LOGAGENT_ELASTICSEARCH_SERVICE_FIELD` | `service` | 服务字段 |
+| `LOGAGENT_ELASTICSEARCH_LEVEL_FIELD` | `level` | 级别字段 |
+| `LOGAGENT_ELASTICSEARCH_MESSAGE_FIELD` | `message` | 消息字段 |
+| `LOGAGENT_RUNBOOK_DIR` | `./runbooks` | Runbook 根目录，按 `<tenant>/*.md` 组织 |
+| `LOGAGENT_KNOWLEDGE_TOP_K` | `5` | 知识检索默认 TopK（1~10） |
 
 ## 使用
 
@@ -548,6 +560,40 @@ curl -X POST http://localhost:8000/v1/im/generic \
 - 内部 DSL → 参数化只读 SQL：时间窗 `toDateTime64`、服务/级别 `IN`、关键词 `positionCaseInsensitive`、`FieldFilter`（EQ/NE/CONTAINS/PREFIX/IN/RANGE；`attrs.*` 走 `JSONExtractString`）；库/表/字段标识符正则白名单校验，禁止拼接原始 SQL；`log_aggregate` 使用 `GROUP BY` 计数。
 - 凭据经 `X-ClickHouse-User`/`X-ClickHouse-Key` 头传递；`/ping` 返回 `Ok.` 作为健康检查；错误消息只含 HTTP 状态或异常类型。
 
+### 语言扩展 / ES/OpenSearch / 知识检索（P7b）
+
+**代码语言与堆栈解析**（P3a 的 4 语言扩展至 6 种）：
+
+- 符号提取（tree-sitter）：在 Java / Python / Go / TypeScript / JavaScript 之外新增 **Rust**（`.rs`：`struct`/`trait`/`enum`/`impl` 方法/函数）与 **C#**（`.cs`：`namespace`/`class`/`interface`/`struct`/`record`/方法/构造函数）；未支持或解析失败仍走 fallback 切块。
+- 堆栈解析：新增 **Rust**（编号 backtrace 帧 `N: crate::module::fn` + `at ./file.rs:line:col`，无回溯时回退 `panicked at file.rs:line:col`）与 **C#**（`at Namespace.Type.Method(args) in File.cs:line N`，`in` 段可缺省）；`resolve_stacktrace` 语言兼容映射已覆盖 `rust` / `csharp`。
+- 解析结果仍是提示而非证据：必须命中部署 commit 的符号索引才成为代码证据，版本/行号错位标 `version_mismatch`。
+
+**Elasticsearch / OpenSearch 日志源**（`LOGAGENT_ELASTICSEARCH_URL` 设置后自动注册为 `elasticsearch`）：
+
+- 只读 `POST {url}/{index}/_search`：时间窗 `range`、服务/级别 `terms`、过滤条件翻译为 `term`/`wildcard(case_insensitive)`/`prefix`/`terms`/`range`、关键词为 `message` 字段大小写不敏感通配；响应解析 `_source`（字段名可配置）为统一 `LogEvent` 后再经 `apply_query` 精确过滤/排序/limit。
+- `log_aggregate` 使用 `composite` aggregation（1~3 个 `group_by` 字段，size 100，按 count 倒序）。
+- 认证支持 `ApiKey` 或 Basic（仅请求头，不进 URL/错误消息）；`/_cluster/health` 作为健康检查；索引/字段名白名单校验与时间窗上限保护。
+- 字段映射提示：若 `service`/`level` 在 ES 中映射为 `text`，可配置为 `service.keyword` 等精确字段；错误消息只含 HTTP 状态或异常类型。
+
+**向量化 Runbook 与 Case Memory（知识取证）**：
+
+- Runbook 目录：`<LOGAGENT_RUNBOOK_DIR>/<tenant>/*.md`（租户名白名单、路径解析限制在根目录内）。Markdown 按 `#`/`##` 标题分节，超长节按 40 行/1200 字符二次切块并保留行号。
+- 检索打分：配置了 `LOGAGENT_EMBEDDING_PROVIDER`（`hash` 或 `openai_compatible`）时用余弦相似度；未配置或调用失败回退词项重叠（ASCII token + 中文二元组）。
+- Case Memory：检索本租户 `incidents.report` 非空的历史事故（可选按 `service` 过滤），用报告摘要与假设标题/机制打分；不新增表，复用现有事故数据。
+- 只读知识工具（2 个）：
+  - `runbook_search(query, service?, limit≤10)`：证据 `kind=knowledge`、`locator=runbook:<file>:<start_line>`；
+  - `case_search(query, service?, limit≤10)`：证据 `kind=knowledge`、`locator=case:<incident_id>`；
+  - 输出统一包裹 `<untrusted_knowledge_data>` 并脱敏，未配置知识服务或查询失败返回 `degraded=true` 与原因。
+- 图编排：新增并行 `knowledge_analyst` 节点（与日志/代码分析员同时取证，使用 `knowledge_analyst.md` 提示词）；CLI、`run_chat` 与告警分析 worker 默认注入 `KnowledgeServices`。未配置知识服务（`GraphDeps.knowledge is None`）时节点直接跳过且不调用 LLM。
+
+```bash
+# 示例：按租户放置 runbook 并启用 hash 嵌入（开发/离线）
+mkdir -p ./runbooks/default
+# 编写 ./runbooks/default/payment-timeout.md（# 标题 / ## 章节）
+export LOGAGENT_RUNBOOK_DIR=./runbooks
+export LOGAGENT_EMBEDDING_PROVIDER=hash   # 或 openai_compatible + bge-m3 端点
+```
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -595,6 +641,7 @@ log-agent/
 │   ├── eval/              P5 评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
 │   ├── ops/               P6 运维工具：备份恢复、发布后校验
 │   ├── im/                P7a IM 机器人：消息归一化与结论回复投递
+│   ├── knowledge/         P7b 知识检索：runbook 切块/向量检索、case memory、KnowledgeServices
 │   ├── web/static/        P7a Web 控制台静态资源（index.html/app.js/styles.css）
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
@@ -680,7 +727,8 @@ uv run alembic upgrade head
 | P5 | 评测与加固：30 条 golden 评测/CI 门禁、反馈闭环、指标、红队与故障注入、负载基线 | ✅ 完成 |
 | P6 | 生产上线：Docker 镜像、Kustomize 清单、迁移 Job、备份恢复、灰度回滚、值班/容量/SLO 手册 | ✅ 完成 |
 | P7a | Web 控制台（`/console/`）、IM 机器人（generic/slack）、Loki 与 ClickHouse 日志源 | ✅ 完成 |
-| P7b | 向量化 runbook/case memory、更多代码语言与堆栈解析、ES/OpenSearch、多 Agent 协作优化 | 计划中 |
+| P7b | Rust/C# 符号与堆栈、ES/OpenSearch 日志源、向量化 runbook/case memory 与 knowledge_analyst | ✅ 完成 |
+| P7c | 更多语言（PHP/Ruby 等）、runbook 管理 API、反馈闭环写回 case memory、多 Agent 协作优化 | 计划中 |
 
 ## 设计约定
 

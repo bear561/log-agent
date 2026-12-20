@@ -31,6 +31,7 @@ from logagent.incidents.analysis import (
     save_incident_report,
 )
 from logagent.incidents.lifecycle import transition_incident
+from logagent.knowledge.services import build_knowledge_services
 from logagent.llm.router import ModelRouter
 from logagent.models.alert import IncidentStatus
 from logagent.observability.audit import record_audit
@@ -95,6 +96,9 @@ async def _execute_graph(
         ),
         settings=settings,
         code=build_code_services(
+            settings, session_scope_factory=session_scope
+        ),
+        knowledge=build_knowledge_services(
             settings, session_scope_factory=session_scope
         ),
     )

@@ -112,7 +112,7 @@ class BlameLine(BaseModel):
 
 
 class StackFrame(BaseModel):
-    language: Literal["java", "python", "go", "node"]
+    language: Literal["java", "python", "go", "node", "rust", "csharp"]
     path_hint: str | None = None
     symbol_hint: str | None = None
     line: int | None = None

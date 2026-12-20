@@ -138,6 +138,23 @@ class Settings(BaseSettings):
     clickhouse_timeout_seconds: float = 10.0
     clickhouse_max_range_hours: int = 168
 
+    # P7b ES/OpenSearch 日志源（默认关闭）
+    elasticsearch_url: str | None = None
+    elasticsearch_index: str = "logs"
+    elasticsearch_user: str | None = None
+    elasticsearch_password: str | None = None
+    elasticsearch_api_key: str | None = None
+    elasticsearch_timeout_seconds: float = 10.0
+    elasticsearch_max_range_hours: int = 168
+    elasticsearch_timestamp_field: str = "@timestamp"
+    elasticsearch_service_field: str = "service"
+    elasticsearch_level_field: str = "level"
+    elasticsearch_message_field: str = "message"
+
+    # P7b 知识检索（Runbook / Case Memory）
+    runbook_dir: str = "./runbooks"
+    knowledge_top_k: int = 5
+
     # 可观测性
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4317"
