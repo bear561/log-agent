@@ -22,6 +22,8 @@ _SIGNATURE_MAX_CHARS = 300
 _DOC_MAX_CHARS = 500
 _PYTHON_SUFFIXES = (".py",)
 _JS_TS_SUFFIXES = (".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs")
+_RUST_SUFFIXES = (".rs",)
+_CSHARP_SUFFIXES = (".cs",)
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 
 SymbolKind = Literal[
@@ -81,7 +83,9 @@ def _signature(
 
 def _clean_comment(raw: str) -> str | None:
     text = raw.strip()
-    if text.startswith("//"):
+    if text.startswith("///") or text.startswith("//!"):
+        text = text[3:]
+    elif text.startswith("//"):
         text = text[2:]
     elif text.startswith("/*"):
         text = text[2:]
@@ -98,6 +102,11 @@ def _preceding_doc(
 ) -> str | None:
     chunks: list[str] = []
     sibling = anchor.prev_named_sibling
+    while (
+        sibling is not None
+        and sibling.type in ("attribute_list", "attribute_item")
+    ):
+        sibling = sibling.prev_named_sibling
     while (
         sibling is not None
         and sibling.type in _COMMENT_TYPES
@@ -543,6 +552,212 @@ def _extract_js_ts(
     return symbols
 
 
+def _rust_type_name(source_bytes: bytes, type_node: Any | None) -> str | None:
+    if type_node is None:
+        return None
+    stack = [type_node]
+    while stack:
+        node = stack.pop(0)
+        if node.type == "type_identifier":
+            text = _node_text(source_bytes, node).strip().lstrip("&*")
+            if text:
+                return text
+        stack.extend(node.children)
+    return None
+
+
+def _extract_rust(
+    source_bytes: bytes, tree: Any, path: str
+) -> list[SymbolInfo]:
+    module = _module_name(path, _RUST_SUFFIXES)
+    symbols: list[SymbolInfo] = []
+
+    def add(
+        node: Any,
+        kind: SymbolKind,
+        name: str,
+        scope: list[str],
+        *,
+        body: Any | None = None,
+    ) -> None:
+        parts = [part for part in [module, *scope, name] if part]
+        _append_symbol(
+            symbols,
+            source_bytes=source_bytes,
+            node=node,
+            anchor=node,
+            symbol=".".join(parts),
+            kind=kind,
+            language="rust",
+            doc=_preceding_doc(source_bytes, node),
+            body=body,
+        )
+
+    def walk(
+        node: Any, scope: list[str], enclosing: str | None
+    ) -> None:
+        for child in node.children:
+            node_type = child.type
+            if node_type == "struct_item":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(child, "struct", name, scope)
+                continue
+            if node_type == "enum_item":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(child, "class", name, scope)
+                continue
+            if node_type == "trait_item":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(child, "interface", name, scope)
+                    body = child.child_by_field_name("body")
+                    if body is not None:
+                        walk(body, scope + [name], "trait")
+                continue
+            if node_type == "impl_item":
+                type_name = _rust_type_name(
+                    source_bytes, child.child_by_field_name("type")
+                )
+                new_scope = scope + ([type_name] if type_name else [])
+                body = child.child_by_field_name("body")
+                if body is not None:
+                    walk(body, new_scope, "impl")
+                else:
+                    walk(child, new_scope, "impl")
+                continue
+            if node_type in ("function_item", "function_signature_item"):
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    kind: SymbolKind = (
+                        "method" if enclosing in ("impl", "trait") else "function"
+                    )
+                    add(
+                        child,
+                        kind,
+                        name,
+                        scope,
+                        body=child.child_by_field_name("body"),
+                    )
+                continue
+            walk(child, scope, enclosing)
+
+    walk(tree.root_node, [], None)
+    return symbols
+
+
+def _extract_csharp(
+    source_bytes: bytes, tree: Any, path: str
+) -> list[SymbolInfo]:
+    module = _module_name(path, _CSHARP_SUFFIXES)
+    symbols: list[SymbolInfo] = []
+
+    def add(
+        node: Any,
+        kind: SymbolKind,
+        name: str,
+        scope: list[str],
+        namespace: list[str],
+        *,
+        body: Any | None = None,
+    ) -> None:
+        prefix = namespace or [module]
+        parts = [part for part in [*prefix, *scope, name] if part]
+        _append_symbol(
+            symbols,
+            source_bytes=source_bytes,
+            node=node,
+            anchor=node,
+            symbol=".".join(parts),
+            kind=kind,
+            language="csharp",
+            doc=_preceding_doc(source_bytes, node),
+            body=body,
+        )
+
+    def walk(node: Any, namespace: list[str], scope: list[str]) -> None:
+        current_ns = namespace
+        for child in node.children:
+            node_type = child.type
+            if node_type in (
+                "namespace_declaration",
+                "file_scoped_namespace_declaration",
+            ):
+                name_node = child.child_by_field_name("name")
+                ns_text = (
+                    _node_text(source_bytes, name_node).strip()
+                    if name_node is not None
+                    else ""
+                )
+                parts = [
+                    item.strip()
+                    for item in ns_text.split(".")
+                    if item.strip()
+                ]
+                current_ns = namespace + parts
+                if node_type == "namespace_declaration":
+                    walk(child, current_ns, scope)
+                continue
+            if node_type in (
+                "class_declaration",
+                "interface_declaration",
+                "struct_declaration",
+                "enum_declaration",
+                "record_declaration",
+            ):
+                name = _field_text(source_bytes, child, "name")
+                if not name:
+                    walk(child, current_ns, scope)
+                    continue
+                if node_type == "interface_declaration":
+                    kind: SymbolKind = "interface"
+                elif node_type == "struct_declaration":
+                    kind = "struct"
+                else:
+                    kind = "class"
+                add(
+                    child,
+                    kind,
+                    name,
+                    scope,
+                    current_ns,
+                    body=child.child_by_field_name("body"),
+                )
+                body = child.child_by_field_name("body")
+                if body is not None:
+                    walk(body, current_ns, scope + [name])
+                continue
+            if node_type == "method_declaration":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(
+                        child,
+                        "method",
+                        name,
+                        scope,
+                        current_ns,
+                        body=child.child_by_field_name("body"),
+                    )
+                continue
+            if node_type == "constructor_declaration":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(
+                        child,
+                        "constructor",
+                        name,
+                        scope,
+                        current_ns,
+                        body=child.child_by_field_name("body"),
+                    )
+                continue
+            walk(child, current_ns, scope)
+
+    walk(tree.root_node, [], [])
+    return symbols
+
+
 def extract_symbols(
     path: str, source: str, language: str
 ) -> list[SymbolInfo]:
@@ -564,6 +779,10 @@ def extract_symbols(
             symbols = _extract_js_ts(
                 source_bytes, tree, path, language
             )
+        elif language == "rust":
+            symbols = _extract_rust(source_bytes, tree, path)
+        elif language == "csharp":
+            symbols = _extract_csharp(source_bytes, tree, path)
         else:
             return []
         symbols.sort(key=lambda item: (item.start_line, item.symbol))

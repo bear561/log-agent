@@ -12,10 +12,12 @@ from collections.abc import Sequence
 
 from logagent.models.code import StackFrame
 from logagent.repos.stacktrace.base import StacktraceParser
+from logagent.repos.stacktrace.csharp import CSharpParser
 from logagent.repos.stacktrace.go import GoParser
 from logagent.repos.stacktrace.java import JavaParser
 from logagent.repos.stacktrace.node import NodeParser
 from logagent.repos.stacktrace.python import PythonParser
+from logagent.repos.stacktrace.rust import RustParser
 
 _RAW_MAX_CHARS = 500
 
@@ -59,7 +61,14 @@ class StacktraceRegistry:
 
 def default_registry() -> StacktraceRegistry:
     return StacktraceRegistry(
-        [JavaParser(), PythonParser(), GoParser(), NodeParser()]
+        [
+            JavaParser(),
+            PythonParser(),
+            GoParser(),
+            RustParser(),
+            CSharpParser(),
+            NodeParser(),
+        ]
     )
 
 
