@@ -154,6 +154,7 @@ class Settings(BaseSettings):
     # P7b 知识检索（Runbook / Case Memory）
     runbook_dir: str = "./runbooks"
     knowledge_top_k: int = 5
+    runbook_max_bytes: int = 262_144
 
     # 可观测性
     otel_enabled: bool = False
