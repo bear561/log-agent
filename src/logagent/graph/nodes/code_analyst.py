@@ -12,7 +12,7 @@ from typing import Any
 
 from logagent.graph.deps import GraphDeps
 from logagent.graph.nodes.analyst import run_react_analyst
-from logagent.graph.nodes.common import emit
+from logagent.graph.nodes.common import analyst_shared_context, emit
 from logagent.graph.state import AgentState
 from logagent.tools.base import ToolContext
 
@@ -40,19 +40,8 @@ def make_code_analyst_node(deps: GraphDeps):
                 if alert is not None
                 else None
             ),
-            "verification_hints": state.get("verification_hints") or [],
         }
-        draft = state.get("draft")
-        if draft is not None:
-            context["previous_hypotheses"] = [
-                {
-                    "id": item.id,
-                    "title": item.title,
-                    "mechanism": item.mechanism,
-                    "evidence_ids": item.evidence_ids,
-                }
-                for item in draft.hypotheses
-            ]
+        context.update(analyst_shared_context(state))
         ctx = ToolContext(
             tenant_id=state.get("tenant_id", ""),
             registry=deps.sources,
