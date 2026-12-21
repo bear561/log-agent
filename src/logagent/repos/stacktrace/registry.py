@@ -16,7 +16,9 @@ from logagent.repos.stacktrace.csharp import CSharpParser
 from logagent.repos.stacktrace.go import GoParser
 from logagent.repos.stacktrace.java import JavaParser
 from logagent.repos.stacktrace.node import NodeParser
+from logagent.repos.stacktrace.php import PhpParser
 from logagent.repos.stacktrace.python import PythonParser
+from logagent.repos.stacktrace.ruby import RubyParser
 from logagent.repos.stacktrace.rust import RustParser
 
 _RAW_MAX_CHARS = 500
@@ -67,6 +69,8 @@ def default_registry() -> StacktraceRegistry:
             GoParser(),
             RustParser(),
             CSharpParser(),
+            PhpParser(),
+            RubyParser(),
             NodeParser(),
         ]
     )

@@ -22,6 +22,8 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".cjs": "javascript",
     ".rs": "rust",
     ".cs": "csharp",
+    ".php": "php",
+    ".rb": "ruby",
 }
 
 GRAMMAR_BY_LANGUAGE: dict[str, str] = {
@@ -32,6 +34,8 @@ GRAMMAR_BY_LANGUAGE: dict[str, str] = {
     "javascript": "javascript",
     "rust": "rust",
     "csharp": "csharp",
+    "php": "php",
+    "ruby": "ruby",
 }
 
 

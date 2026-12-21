@@ -3,7 +3,7 @@
 @File    : src/logagent/repos/indexer/symbols.py
 @Time    : 2026-12-15
 @Author  : Xiong Jie
-@Desc    : tree-sitter 符号提取：Java/Python/Go/TypeScript/JavaScript 定义、签名与注释摘要
+@Desc    : tree-sitter 多语言符号提取：类/接口/方法/函数定义、签名与注释摘要
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ _PYTHON_SUFFIXES = (".py",)
 _JS_TS_SUFFIXES = (".d.ts", ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs")
 _RUST_SUFFIXES = (".rs",)
 _CSHARP_SUFFIXES = (".cs",)
+_PHP_SUFFIXES = (".php",)
+_RUBY_SUFFIXES = (".rb",)
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 
 SymbolKind = Literal[
@@ -87,6 +89,8 @@ def _clean_comment(raw: str) -> str | None:
         text = text[3:]
     elif text.startswith("//"):
         text = text[2:]
+    elif text.startswith("#"):
+        text = text[1:]
     elif text.startswith("/*"):
         text = text[2:]
         if text.rstrip().endswith("*/"):
@@ -758,6 +762,201 @@ def _extract_csharp(
     return symbols
 
 
+def _extract_php(
+    source_bytes: bytes, tree: Any, path: str
+) -> list[SymbolInfo]:
+    module = _module_name(path, _PHP_SUFFIXES)
+    symbols: list[SymbolInfo] = []
+
+    def add(
+        node: Any,
+        kind: SymbolKind,
+        name: str,
+        scope: list[str],
+        namespace: list[str],
+        *,
+        body: Any | None = None,
+    ) -> None:
+        prefix = namespace or [module]
+        parts = [part for part in [*prefix, *scope, name] if part]
+        _append_symbol(
+            symbols,
+            source_bytes=source_bytes,
+            node=node,
+            anchor=node,
+            symbol=".".join(parts),
+            kind=kind,
+            language="php",
+            doc=_preceding_doc(source_bytes, node),
+            body=body,
+        )
+
+    def namespace_parts(value: str) -> list[str]:
+        cleaned = value.replace(" ", "").strip("\\")
+        return [item for item in cleaned.split("\\") if item]
+
+    def walk(
+        node: Any, namespace: list[str], scope: list[str]
+    ) -> None:
+        current_ns = namespace
+        for child in node.children:
+            node_type = child.type
+            if node_type == "namespace_definition":
+                name_node = child.child_by_field_name("name")
+                ns_text = (
+                    _node_text(source_bytes, name_node).strip()
+                    if name_node is not None
+                    else ""
+                )
+                parts = namespace_parts(ns_text)
+                body = child.child_by_field_name("body")
+                if body is not None:
+                    walk(child, parts, scope)
+                else:
+                    current_ns = parts
+                continue
+            if node_type in (
+                "class_declaration",
+                "interface_declaration",
+                "trait_declaration",
+                "enum_declaration",
+            ):
+                name = _field_text(source_bytes, child, "name")
+                if not name:
+                    walk(child, current_ns, scope)
+                    continue
+                if node_type == "interface_declaration":
+                    kind: SymbolKind = "interface"
+                elif node_type == "trait_declaration":
+                    kind = "interface"
+                else:
+                    kind = "class"
+                body = child.child_by_field_name("body")
+                add(
+                    child,
+                    kind,
+                    name,
+                    scope,
+                    current_ns,
+                    body=body,
+                )
+                if body is not None:
+                    walk(body, current_ns, scope + [name])
+                continue
+            if node_type == "method_declaration":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(
+                        child,
+                        "method",
+                        name,
+                        scope,
+                        current_ns,
+                        body=child.child_by_field_name("body"),
+                    )
+                continue
+            if node_type == "function_definition":
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    add(
+                        child,
+                        "function",
+                        name,
+                        scope,
+                        current_ns,
+                        body=child.child_by_field_name("body"),
+                    )
+                continue
+            walk(child, current_ns, scope)
+
+    walk(tree.root_node, [], [])
+    return symbols
+
+
+def _ruby_body(node: Any) -> Any | None:
+    body = node.child_by_field_name("body")
+    if body is not None:
+        return body
+    for child in node.children:
+        if child.type == "body_statement":
+            return child
+    return None
+
+
+def _ruby_doc_anchor(node: Any) -> Any:
+    anchor = node
+    while (
+        anchor.parent is not None
+        and anchor.parent.type == "body_statement"
+        and anchor.prev_named_sibling is None
+    ):
+        anchor = anchor.parent
+    return anchor
+
+
+def _extract_ruby(
+    source_bytes: bytes, tree: Any, path: str
+) -> list[SymbolInfo]:
+    module = _module_name(path, _RUBY_SUFFIXES)
+    symbols: list[SymbolInfo] = []
+
+    def add(
+        node: Any,
+        kind: SymbolKind,
+        name: str,
+        scope: list[str],
+        *,
+        body: Any | None = None,
+    ) -> None:
+        parts = [part for part in [module, *scope, name] if part]
+        _append_symbol(
+            symbols,
+            source_bytes=source_bytes,
+            node=node,
+            anchor=node,
+            symbol=".".join(parts),
+            kind=kind,
+            language="ruby",
+            doc=_preceding_doc(
+                source_bytes, _ruby_doc_anchor(node)
+            ),
+            body=body,
+        )
+
+    def walk(node: Any, scope: list[str]) -> None:
+        for child in node.children:
+            node_type = child.type
+            if node_type in ("module", "class"):
+                name = _field_text(source_bytes, child, "name")
+                if not name:
+                    walk(child, scope)
+                    continue
+                kind: SymbolKind = (
+                    "interface" if node_type == "module" else "class"
+                )
+                body = _ruby_body(child)
+                add(child, kind, name, scope, body=body)
+                if body is not None:
+                    walk(body, scope + [name])
+                continue
+            if node_type in ("method", "singleton_method"):
+                name = _field_text(source_bytes, child, "name")
+                if name:
+                    kind = "method" if scope else "function"
+                    add(
+                        child,
+                        kind,
+                        name,
+                        scope,
+                        body=_ruby_body(child),
+                    )
+                continue
+            walk(child, scope)
+
+    walk(tree.root_node, [])
+    return symbols
+
+
 def extract_symbols(
     path: str, source: str, language: str
 ) -> list[SymbolInfo]:
@@ -783,6 +982,10 @@ def extract_symbols(
             symbols = _extract_rust(source_bytes, tree, path)
         elif language == "csharp":
             symbols = _extract_csharp(source_bytes, tree, path)
+        elif language == "php":
+            symbols = _extract_php(source_bytes, tree, path)
+        elif language == "ruby":
+            symbols = _extract_ruby(source_bytes, tree, path)
         else:
             return []
         symbols.sort(key=lambda item: (item.start_line, item.symbol))
