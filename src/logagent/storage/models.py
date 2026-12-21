@@ -199,6 +199,54 @@ class IncidentFeedback(Base):
     )
 
 
+class KnowledgeCase(Base, TimestampMixin):
+    __tablename__ = "knowledge_cases"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "incident_id",
+            name="uq_knowledge_cases_tenant_incident",
+        ),
+        Index(
+            "ix_knowledge_cases_tenant_status",
+            "tenant_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=new_id
+    )
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    incident_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("incidents.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    service: Mapped[str | None] = mapped_column(String(255))
+    summary: Mapped[str] = mapped_column(
+        Text, default="", server_default="", nullable=False
+    )
+    root_cause: Mapped[str] = mapped_column(
+        Text, default="", server_default="", nullable=False
+    )
+    resolution: Mapped[str] = mapped_column(
+        Text, default="", server_default="", nullable=False
+    )
+    feedback_rating: Mapped[str] = mapped_column(
+        String(16), nullable=False
+    )
+    feedback_comment: Mapped[str | None] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        default="active",
+        server_default="active",
+        nullable=False,
+    )
+
+
 class AlertEvent(Base):
     __tablename__ = "alert_events"
     __table_args__ = (
@@ -512,6 +560,7 @@ __all__ = [
     "Incident",
     "IncidentEvidence",
     "IncidentFeedback",
+    "KnowledgeCase",
     "LogCluster",
     "NotificationDelivery",
     "Repo",
