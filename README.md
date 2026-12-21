@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）与 **P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）已完成。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）、**P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）与 **P7c**（PHP/Ruby 语言、Runbook 管理 API、反馈写回 case memory、多 Agent 协作优化）已完成。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -202,6 +202,7 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_ELASTICSEARCH_MESSAGE_FIELD` | `message` | 消息字段 |
 | `LOGAGENT_RUNBOOK_DIR` | `./runbooks` | Runbook 根目录，按 `<tenant>/*.md` 组织 |
 | `LOGAGENT_KNOWLEDGE_TOP_K` | `5` | 知识检索默认 TopK（1~10） |
+| `LOGAGENT_RUNBOOK_MAX_BYTES` | `262144` | Runbook 管理 API 单文件内容字节上限（超限 413） |
 
 ## 使用
 
@@ -579,7 +580,7 @@ curl -X POST http://localhost:8000/v1/im/generic \
 
 - Runbook 目录：`<LOGAGENT_RUNBOOK_DIR>/<tenant>/*.md`（租户名白名单、路径解析限制在根目录内）。Markdown 按 `#`/`##` 标题分节，超长节按 40 行/1200 字符二次切块并保留行号。
 - 检索打分：配置了 `LOGAGENT_EMBEDDING_PROVIDER`（`hash` 或 `openai_compatible`）时用余弦相似度；未配置或调用失败回退词项重叠（ASCII token + 中文二元组）。
-- Case Memory：检索本租户 `incidents.report` 非空的历史事故（可选按 `service` 过滤），用报告摘要与假设标题/机制打分；不新增表，复用现有事故数据。
+- Case Memory：P7b 检索本租户 `incidents.report` 非空的历史事故（可选按 `service` 过滤），用报告摘要与假设标题/机制打分；不新增表，复用现有事故数据（P7c 逐步以人工反馈写回 `knowledge_cases` 覆盖/抑制，见下节）。
 - 只读知识工具（2 个）：
   - `runbook_search(query, service?, limit≤10)`：证据 `kind=knowledge`、`locator=runbook:<file>:<start_line>`；
   - `case_search(query, service?, limit≤10)`：证据 `kind=knowledge`、`locator=case:<incident_id>`；
@@ -593,6 +594,39 @@ mkdir -p ./runbooks/default
 export LOGAGENT_RUNBOOK_DIR=./runbooks
 export LOGAGENT_EMBEDDING_PROVIDER=hash   # 或 openai_compatible + bge-m3 端点
 ```
+
+### PHP/Ruby 语言 / Runbook 管理 API / 反馈写回 / 协作优化（P7c）
+
+**代码语言与堆栈解析**（P3a/P7b 的 6 种扩展至 8 种）：
+
+- 符号提取（tree-sitter）：新增 **PHP**（`.php`：`namespace`（含 `namespace X;` 与 `namespace X { ... }`）、`class`/`interface`/`trait`/`enum`/`method`/`function`）与 **Ruby**（`.rb`：`module`/`class`/`method`/`singleton_method`，顶层 `def` 识别为函数）；docblock / `#` 注释作为 `doc`；解析失败仍走 fallback 切块。
+- 堆栈解析：新增 **PHP**（编号帧 `#N /path/file.php(line): Class->method(args)`，符号归一化为 `.` 分隔；无编号帧时回退 `Fatal error ... in file.php:line`）与 **Ruby**（`path.rb:line:in `method'`，支持 `from` 前缀与 `block ... in` 清理）；`resolve_stacktrace` 语言兼容映射已覆盖 `php` / `ruby`。
+
+**Runbook 管理 API**（按 `X-Tenant-Id` 隔离，受 `LOGAGENT_API_TOKEN` 保护）：
+
+- `GET /v1/knowledge/runbooks`：列出当前租户 runbook 元数据（`name`/`size_bytes`/`modified_at`）。
+- `GET /v1/knowledge/runbooks/{name}`：读取 Markdown 内容；非法名称 400、不存在/跨租户 404。
+- `PUT /v1/knowledge/runbooks/{name}`：`{"content": "..."}` 创建或覆盖，返回 `created`；文件名白名单 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md$`，空白内容 400，超过 `LOGAGENT_RUNBOOK_MAX_BYTES` 返回 413；同目录临时文件 + `os.replace` 原子写，拒绝符号链接目标；审计 `runbook.created`/`runbook.updated`。
+- `DELETE /v1/knowledge/runbooks/{name}`：删除并审计 `runbook.deleted`。
+- 写入直接落在 `<LOGAGENT_RUNBOOK_DIR>/<tenant>/`，知识工具按次读取文件，无需重建索引即可检索到新内容。
+
+```bash
+curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
+  -H "Content-Type: application/json" -H "X-Tenant-Id: default" -H "X-Actor: alice" \
+  -d '{"content": "# Payment Timeout\n\n## Diagnosis\nCheck bank gateway latency.\n"}'
+```
+
+**反馈闭环写回 Case Memory**：
+
+- 新表 `knowledge_cases`（迁移 `0006_knowledge_cases`，唯一约束 `(tenant_id, incident_id)`，含 `summary`/`root_cause`/`resolution`/`feedback_rating`/`feedback_comment`/`actor`/`status`）。
+- `POST /v1/incidents/{id}/feedback` 提交后在同一事务写回：`correct`/`partial` → 事故报告提取为 active 案例（摘要、前 3 条假设、前 5 条处置建议 + 脱敏后的反馈评语），响应与审计增加 `case_memory`（`stored`/`updated`）；`wrong` → 标记 `rejected` 并抑制该事故旧报告在 `case_search` 中的回退命中，返回 `rejected`。
+- `case_search` 检索合并「人工确认 active 案例」与「未反馈的历史事故报告」，按分数统一排序；人工案例带 `rating` 并按 `feedback_comment` 参与检索，工具输出附 `rating=<rating>`；`rejected` 事故不再出现；租户/服务过滤与不可信包裹/脱敏规则不变。
+
+**多 Agent 协作优化**（不改变提示词版本与评测基线）：
+
+- **共享上下文**：三个分析员（log/code/knowledge）在前后轮都能拿到 `verification_hints`、`existing_evidence`（已合并证据的 id/kind/locator 摘要，最多 40 条）与 `previous_hypotheses`，补充取证时避免重复查询与偏离既有假设。
+- **Critic 驱动按需重调度**：验证回边需要补充取证时，按证据缺口（缺失该类型证据）与 `verification_hints` 领域关键词选择分析员子集；未配置的 `code_analyst`/`knowledge_analyst` 不再被调度；无匹配时回退全部可用分析员。
+- **重复工具调用去重**：同一分析员 ReAct 循环内完全相同的工具名 + 规范化参数只执行一次，后续重复调用复用上次工具输出，不重复消耗工具调用预算、不重复产出证据，`tool_result` 事件带 `cached=true`。
 
 ### HTTP API
 
@@ -613,7 +647,9 @@ export LOGAGENT_EMBEDDING_PROVIDER=hash   # 或 openai_compatible + bge-m3 端�
 | `/v1/incidents/{id}/reopen` | POST | 重开已关闭事故 |
 | `/v1/incidents/{id}/analyze` | POST | 触发/重跑告警根因分析（202，入队 `analyze_incident`） |
 | `/v1/incidents/{id}/review` | POST | 提交人工确认 `approved/rejected`，恢复被中断的分析 |
-| `/v1/incidents/{id}/feedback` | POST/GET | 提交/查询报告人工反馈（`correct/partial/wrong` + 原因） |
+| `/v1/incidents/{id}/feedback` | POST/GET | 提交/查询报告人工反馈（`correct/partial/wrong` + 原因，写回 case memory） |
+| `/v1/knowledge/runbooks` | GET | 列出当前租户 runbook 元数据 |
+| `/v1/knowledge/runbooks/{name}` | GET/PUT/DELETE | 读取/写入（创建或更新）/删除 runbook（`.md` 白名单、大小上限、审计） |
 | `/v1/im/{provider}` | POST | IM 机器人入站（`generic`/`slack`，HMAC 验签，202 入队对话排查） |
 | `/console/` | GET | Web 控制台（静态页面，同源调用上述 API） |
 | `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |
@@ -641,7 +677,7 @@ log-agent/
 │   ├── eval/              P5 评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
 │   ├── ops/               P6 运维工具：备份恢复、发布后校验
 │   ├── im/                P7a IM 机器人：消息归一化与结论回复投递
-│   ├── knowledge/         P7b 知识检索：runbook 切块/向量检索、case memory、KnowledgeServices
+│   ├── knowledge/         P7b/P7c 知识检索：runbook 管理/切块/向量检索、case memory 写回与 KnowledgeServices
 │   ├── web/static/        P7a Web 控制台静态资源（index.html/app.js/styles.css）
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
@@ -728,7 +764,7 @@ uv run alembic upgrade head
 | P6 | 生产上线：Docker 镜像、Kustomize 清单、迁移 Job、备份恢复、灰度回滚、值班/容量/SLO 手册 | ✅ 完成 |
 | P7a | Web 控制台（`/console/`）、IM 机器人（generic/slack）、Loki 与 ClickHouse 日志源 | ✅ 完成 |
 | P7b | Rust/C# 符号与堆栈、ES/OpenSearch 日志源、向量化 runbook/case memory 与 knowledge_analyst | ✅ 完成 |
-| P7c | 更多语言（PHP/Ruby 等）、runbook 管理 API、反馈闭环写回 case memory、多 Agent 协作优化 | 计划中 |
+| P7c | PHP/Ruby 符号与堆栈、Runbook 管理 API、反馈闭环写回 case memory、多 Agent 协作优化 | ✅ 完成 |
 
 ## 设计约定
 
