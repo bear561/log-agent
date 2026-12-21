@@ -57,6 +57,7 @@ async def run_react_analyst(
     ]
     collected: list[Evidence] = []
     errors: list[NodeError] = []
+    executed_calls: dict[str, str] = {}
     emit({"type": "progress", "node": node_name, "detail": start_detail})
 
     for _step in range(deps.settings.analyst_max_steps):
@@ -95,7 +96,16 @@ async def run_react_analyst(
                 budget.flag(reason)
                 stopped = True
                 break
-            budget.record_tool_calls()
+            call_key = (
+                f"{call.name}:"
+                + json.dumps(
+                    call.arguments,
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                )
+            )
+            cached = executed_calls.get(call_key)
             emit(
                 {
                     "type": "tool_call",
@@ -105,7 +115,33 @@ async def run_react_analyst(
                     "step": _step + 1,
                 }
             )
+            if cached is not None:
+                emit(
+                    {
+                        "type": "tool_result",
+                        "node": node_name,
+                        "tool": call.name,
+                        "ok": True,
+                        "evidence_count": 0,
+                        "degraded": False,
+                        "reason": None,
+                        "cached": True,
+                    }
+                )
+                messages.append(
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id=call.id,
+                        content=(
+                            "（重复调用已跳过，沿用上次结果）\n"
+                            + cached
+                        ),
+                    )
+                )
+                continue
+            budget.record_tool_calls()
             result = await tools.execute(call.name, call.arguments, ctx)
+            executed_calls[call_key] = result.content
             collected.extend(result.evidence)
             if result.degraded and result.reason:
                 if node_name == "code_analyst":

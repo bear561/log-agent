@@ -60,6 +60,36 @@ def render_evidence_catalog(evidence: list[Evidence], max_excerpt: int = 600) ->
     return f"<untrusted_evidence_catalog>\n{body}\n</untrusted_evidence_catalog>"
 
 
+def analyst_shared_context(state: Any) -> dict[str, Any]:
+    """分析员共享上下文：Critic 提示、已合并证据摘要与既有假设。"""
+    evidence = state.get("evidence") or []
+    shared: dict[str, Any] = {
+        "verification_hints": list(
+            state.get("verification_hints") or []
+        ),
+        "existing_evidence": [
+            {
+                "id": item.id,
+                "kind": item.kind.value,
+                "locator": item.locator[:300],
+            }
+            for item in evidence[:40]
+        ],
+    }
+    draft = state.get("draft")
+    if draft is not None:
+        shared["previous_hypotheses"] = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "mechanism": item.mechanism,
+                "evidence_ids": item.evidence_ids,
+            }
+            for item in draft.hypotheses
+        ]
+    return shared
+
+
 def sources_overview(registry) -> str:
     lines: list[str] = []
     for source in registry.all():
@@ -71,4 +101,10 @@ def sources_overview(registry) -> str:
     return "\n".join(lines) or "<无可用日志源>"
 
 
-__all__ = ["emit", "parse_json_model", "render_evidence_catalog", "sources_overview"]
+__all__ = [
+    "analyst_shared_context",
+    "emit",
+    "parse_json_model",
+    "render_evidence_catalog",
+    "sources_overview",
+]

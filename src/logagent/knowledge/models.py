@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel
 
 
@@ -40,6 +42,20 @@ class CaseHit(BaseModel):
     score: float
     summary: str
     excerpt: str
+    rating: str | None = None
+    curated: bool = False
 
 
-__all__ = ["CaseHit", "RunbookChunk", "RunbookHit"]
+class RunbookDocument(BaseModel):
+    name: str
+    content: str = ""
+    size_bytes: int
+    modified_at: datetime
+
+
+__all__ = [
+    "CaseHit",
+    "RunbookChunk",
+    "RunbookDocument",
+    "RunbookHit",
+]

@@ -126,10 +126,14 @@ async def _case_search(
             score=hit.score,
         )
         evidence.append(item)
+        rating_text = (
+            f" rating={hit.rating}" if hit.rating else ""
+        )
         lines.append(
             f"{item.id} | case={hit.incident_id} "
             f"service={hit.service or '-'} title={hit.title} "
-            f"score={hit.score:.3f} | {_display(hit.excerpt)}"
+            f"score={hit.score:.3f}{rating_text} | "
+            f"{_display(hit.excerpt)}"
         )
     header = (
         f"命中 {len(hits)} 条历史事故（service={args.service or '-'}）。"

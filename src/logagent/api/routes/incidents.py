@@ -20,6 +20,7 @@ from logagent.api.deps import require_api_token, tenant_id
 from logagent.api.queue import enqueue_job
 from logagent.config import get_settings
 from logagent.incidents.lifecycle import InvalidTransition, transition_incident
+from logagent.knowledge.feedback import apply_feedback_to_case_memory
 from logagent.llm.redact import redact
 from logagent.models.alert import IncidentStatus
 from logagent.notifications.service import (
@@ -419,6 +420,13 @@ async def submit_incident_feedback(
     )
     db.add(row)
     db.flush()
+    case_memory_action = apply_feedback_to_case_memory(
+        db,
+        incident,
+        rating=body.rating,
+        comment=comment,
+        actor=actor,
+    )
     record_audit(
         db,
         tenant_id=tenant,
@@ -430,12 +438,15 @@ async def submit_incident_feedback(
             "feedback_id": row.id,
             "rating": body.rating,
             "comment": comment,
+            "case_memory": case_memory_action,
         },
         ip=request.client.host if request.client else None,
     )
     db.commit()
     FEEDBACK_RATINGS.labels(body.rating).inc()
-    return _serialize_feedback(row)
+    payload = _serialize_feedback(row)
+    payload["case_memory"] = case_memory_action
+    return payload
 
 
 @router.get("/{incident_id}/feedback")

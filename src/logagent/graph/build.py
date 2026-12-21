@@ -53,6 +53,75 @@ _RETRY = RetryPolicy(
     retry_on=_retry_transient,
 )
 
+_ANALYST_KIND: dict[str, str] = {
+    "log_analyst": "log",
+    "code_analyst": "code",
+    "knowledge_analyst": "knowledge",
+}
+_ANALYST_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "log_analyst": (
+        "log",
+        "日志",
+        "error rate",
+        "错误率",
+        "exception",
+        "异常",
+        "keyword",
+        "关键词",
+    ),
+    "code_analyst": (
+        "code",
+        "代码",
+        "commit",
+        "提交",
+        "symbol",
+        "符号",
+        "stacktrace",
+        "堆栈",
+        "file",
+        "文件",
+        "function",
+        "函数",
+    ),
+    "knowledge_analyst": (
+        "runbook",
+        "手册",
+        "case",
+        "案例",
+        "历史",
+        "knowledge",
+        "知识",
+        "remediation",
+        "处置",
+    ),
+}
+
+
+def select_analysts_for_retry(
+    state: AgentState, deps: GraphDeps
+) -> list[str]:
+    """按证据缺口与 Critic 提示方向选择需重新取证的分析员子集。"""
+    available = ["log_analyst"]
+    if deps.code is not None:
+        available.append("code_analyst")
+    if deps.knowledge is not None:
+        available.append("knowledge_analyst")
+    evidence_kinds = {
+        item.kind.value for item in (state.get("evidence") or [])
+    }
+    hints = " ".join(
+        str(item) for item in (state.get("verification_hints") or [])
+    ).lower()
+    selected: list[str] = []
+    for name in available:
+        kind_missing = _ANALYST_KIND[name] not in evidence_kinds
+        hint_match = bool(hints) and any(
+            keyword in hints for keyword in _ANALYST_KEYWORDS[name]
+        )
+        if kind_missing or hint_match:
+            selected.append(name)
+    return selected or available
+
 
 def build_graph(deps: GraphDeps, checkpointer=None):
     graph = StateGraph(AgentState)
@@ -107,7 +176,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             state.get("needs_more_evidence")
             and rounds <= deps.settings.critic_max_rounds
         ):
-            return ["log_analyst", "code_analyst", "knowledge_analyst"]
+            return select_analysts_for_retry(state, deps)
         return "human_review"
 
     graph.add_conditional_edges(
@@ -142,4 +211,4 @@ def build_graph(deps: GraphDeps, checkpointer=None):
     return graph.compile(checkpointer=checkpointer)
 
 
-__all__ = ["build_graph"]
+__all__ = ["build_graph", "select_analysts_for_retry"]

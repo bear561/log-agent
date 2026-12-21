@@ -12,7 +12,7 @@ from typing import Any
 
 from logagent.graph.deps import GraphDeps
 from logagent.graph.nodes.analyst import run_react_analyst
-from logagent.graph.nodes.common import sources_overview
+from logagent.graph.nodes.common import analyst_shared_context, sources_overview
 from logagent.graph.state import AgentState
 from logagent.tools.base import ToolContext
 
@@ -30,9 +30,7 @@ def make_log_analyst_node(deps: GraphDeps):
             context["alert"] = alert.model_dump(
                 mode="json", exclude={"raw"}
             )
-        hints = state.get("verification_hints") or []
-        if hints:
-            context["verification_hints"] = hints
+        context.update(analyst_shared_context(state))
         ctx = ToolContext(
             tenant_id=state.get("tenant_id", ""),
             registry=deps.sources,

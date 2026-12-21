@@ -23,6 +23,7 @@ from logagent.api.routes import (
     health,
     im,
     incidents,
+    knowledge,
     repos,
     sources,
 )
@@ -70,6 +71,7 @@ def create_app() -> FastAPI:
     app.include_router(sources.router)
     app.include_router(alerts.router)
     app.include_router(incidents.router)
+    app.include_router(knowledge.router)
     app.include_router(audit.router)
     app.include_router(catalog.router)
     app.include_router(repos.router)
