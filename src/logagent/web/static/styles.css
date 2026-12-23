@@ -204,6 +204,27 @@ ul.plain li { margin-bottom: 2px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .form-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 10px; }
 .form-row .field { flex: 1 1 180px; }
+
+.runbook-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.runbook-item {
+  width: 100%;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.runbook-item:hover { border-color: var(--border); }
+.runbook-item.active { border-color: var(--accent); background: var(--surface); }
+.runbook-name { font-weight: 600; overflow-wrap: anywhere; }
+.runbook-editor { display: flex; flex-direction: column; gap: 12px; }
+.runbook-editor .field input { max-width: 520px; }
+.runbook-content { min-height: 360px; font-family: var(--mono); font-size: 13px; line-height: 1.5; }
+.runbook-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
 .status-line { margin: 12px 2px; color: var(--muted); font-size: 13px; min-height: 20px; }
 .chat-result { display: flex; flex-direction: column; gap: 10px; }
 .answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -228,4 +249,5 @@ ul.plain li { margin-bottom: 2px; }
   .layout { padding: 14px 16px 36px; }
   .kv { grid-template-columns: 1fr; }
   .kv dt { margin-top: 6px; }
+  .runbook-content { min-height: 260px; }
 }

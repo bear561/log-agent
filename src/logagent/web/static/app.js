@@ -1,5 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 
+const RUNBOOK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md$/;
+
 const state = {
   tenant: storageGet("logagent.tenant") || "default",
   token: storageGet("logagent.token") || "",
@@ -9,6 +11,9 @@ const state = {
   detailLoading: false,
   detailError: null,
   chatTimer: null,
+  runbooks: [],
+  selectedRunbook: null,
+  runbookBusy: false,
 };
 
 function storageGet(key) {
@@ -122,6 +127,8 @@ function switchView(view) {
   }
   $("#view-incidents").classList.toggle("hidden", view !== "incidents");
   $("#view-chat").classList.toggle("hidden", view !== "chat");
+  $("#view-runbooks").classList.toggle("hidden", view !== "runbooks");
+  if (view === "runbooks") loadRunbooks();
 }
 
 async function loadIncidents() {
@@ -650,6 +657,190 @@ function renderChatResult(run, runId) {
   panel.append(chips(answerObject.missing_evidence));
 }
 
+function updateRunbookBytes() {
+  const content = $("#runbook-content").value;
+  const bytes = new TextEncoder().encode(content).length;
+  $("#runbook-bytes").textContent = `UTF-8 字节数：${bytes}`;
+}
+
+function setRunbookBusy(busy) {
+  state.runbookBusy = busy;
+  $("#runbook-save").disabled = busy;
+  $("#runbook-delete").disabled = busy || !state.selectedRunbook;
+  $("#runbook-new").disabled = busy;
+  $("#runbook-refresh").disabled = busy;
+}
+
+function fillRunbookEditor({ name = "", content = "", selected = false, status }) {
+  state.selectedRunbook = selected ? name : null;
+  const nameInput = $("#runbook-name");
+  nameInput.value = name;
+  nameInput.disabled = selected;
+  $("#runbook-content").value = content;
+  if (status !== undefined) $("#runbook-status").textContent = status;
+  updateRunbookBytes();
+  setRunbookBusy(state.runbookBusy);
+  renderRunbookList();
+}
+
+async function loadRunbooks() {
+  const count = $("#runbook-count");
+  count.textContent = "加载中…";
+  try {
+    const data = await api("/v1/knowledge/runbooks");
+    state.runbooks = data.runbooks || [];
+    count.textContent = `共 ${state.runbooks.length} 个 runbook（tenant=${state.tenant}）`;
+    if (
+      state.selectedRunbook &&
+      !state.runbooks.some((item) => item.name === state.selectedRunbook)
+    ) {
+      state.selectedRunbook = null;
+      $("#runbook-name").disabled = false;
+      $("#runbook-status").textContent = "当前文档不存在，可重新选择或新建。";
+      setRunbookBusy(state.runbookBusy);
+    }
+    renderRunbookList();
+  } catch (error) {
+    state.runbooks = [];
+    count.textContent = "加载失败";
+    renderRunbookList();
+    $("#runbook-list").append(
+      el("p", { class: "muted", text: `无法加载 Runbook：${error.message}` }),
+    );
+    toast(`加载 Runbook 列表失败：${error.message}`, true);
+  }
+}
+
+function renderRunbookList() {
+  const container = $("#runbook-list");
+  if (!container) return;
+  container.replaceChildren();
+  if (!state.runbooks.length) {
+    container.append(el("p", { class: "muted", text: "暂无 runbook。" }));
+    return;
+  }
+  for (const item of state.runbooks) {
+    container.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: `runbook-item${item.name === state.selectedRunbook ? " active" : ""}`,
+          onClick: () => selectRunbook(item.name),
+        },
+        el("span", { class: "runbook-name", text: item.name }),
+        el(
+          "span",
+          { class: "incident-meta" },
+          el("span", { text: `${item.size_bytes ?? 0} B` }),
+          el("span", { text: formatTime(item.modified_at) }),
+        ),
+      ),
+    );
+  }
+}
+
+async function selectRunbook(name) {
+  if (state.runbookBusy) return;
+  state.selectedRunbook = name;
+  renderRunbookList();
+  $("#runbook-status").textContent = `加载 ${name}…`;
+  try {
+    const doc = await api(`/v1/knowledge/runbooks/${encodeURIComponent(name)}`);
+    if (state.selectedRunbook !== name) return;
+    fillRunbookEditor({
+      name: doc.name,
+      content: doc.content || "",
+      selected: true,
+      status: `已加载 ${doc.name}（${formatTime(doc.modified_at)}）`,
+    });
+  } catch (error) {
+    fillRunbookEditor({
+      name,
+      content: "",
+      selected: false,
+      status: `加载失败：${error.message}`,
+    });
+    toast(`加载 Runbook 失败：${error.message}`, true);
+  }
+}
+
+function startNewRunbook() {
+  if (state.runbookBusy) return;
+  fillRunbookEditor({
+    name: "",
+    content: "",
+    selected: false,
+    status: "新建 Runbook：填写文件名与 Markdown 内容后保存。",
+  });
+  $("#runbook-name").focus();
+}
+
+async function saveRunbook(event) {
+  event.preventDefault();
+  if (state.runbookBusy) return;
+  const selected = state.selectedRunbook;
+  const name = selected || $("#runbook-name").value.trim();
+  const content = $("#runbook-content").value;
+  if (!name) {
+    toast("请填写 runbook 文件名", true);
+    return;
+  }
+  if (!selected && !RUNBOOK_NAME_RE.test(name)) {
+    toast("文件名非法：需以 .md 结尾，仅字母、数字、点、下划线、短横线，且不能以点开头", true);
+    return;
+  }
+  if (!content.trim()) {
+    toast("Runbook 内容不能为空", true);
+    return;
+  }
+  setRunbookBusy(true);
+  try {
+    const doc = await api(`/v1/knowledge/runbooks/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: { content },
+    });
+    toast(doc.created ? "Runbook 已创建" : "Runbook 已更新");
+    fillRunbookEditor({
+      name: doc.name,
+      content,
+      selected: true,
+      status: `已保存 ${doc.name}（${formatTime(doc.modified_at)}）`,
+    });
+    await loadRunbooks();
+  } catch (error) {
+    $("#runbook-status").textContent = `保存失败：${error.message}`;
+    toast(`保存 Runbook 失败：${error.message}`, true);
+  } finally {
+    setRunbookBusy(false);
+  }
+}
+
+async function deleteRunbook() {
+  const name = state.selectedRunbook;
+  if (!name || state.runbookBusy) return;
+  if (!window.confirm(`确定删除 runbook ${name}？`)) return;
+  setRunbookBusy(true);
+  try {
+    await api(`/v1/knowledge/runbooks/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+    toast("Runbook 已删除");
+    fillRunbookEditor({
+      name: "",
+      content: "",
+      selected: false,
+      status: "已删除，可选择其他文档或新建。",
+    });
+    await loadRunbooks();
+  } catch (error) {
+    $("#runbook-status").textContent = `删除失败：${error.message}`;
+    toast(`删除 Runbook 失败：${error.message}`, true);
+  } finally {
+    setRunbookBusy(false);
+  }
+}
+
 function initEventHandlers() {
   $("#connection-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -659,8 +850,16 @@ function initEventHandlers() {
     storageSet("logagent.token", state.token);
     state.selectedId = null;
     state.detail = null;
+    state.runbookBusy = false;
+    fillRunbookEditor({
+      name: "",
+      content: "",
+      selected: false,
+      status: "选择左侧文档或新建。",
+    });
     toast(`连接已更新（tenant=${state.tenant}）`);
     loadIncidents();
+    if (!$("#view-runbooks").classList.contains("hidden")) loadRunbooks();
   });
 
   for (const button of document.querySelectorAll(".tab")) {
@@ -669,6 +868,11 @@ function initEventHandlers() {
   $("#status-filter").addEventListener("change", () => loadIncidents());
   $("#refresh-incidents").addEventListener("click", () => loadIncidents());
   $("#chat-form").addEventListener("submit", submitChat);
+  $("#runbook-new").addEventListener("click", startNewRunbook);
+  $("#runbook-refresh").addEventListener("click", () => loadRunbooks());
+  $("#runbook-form").addEventListener("submit", saveRunbook);
+  $("#runbook-delete").addEventListener("click", deleteRunbook);
+  $("#runbook-content").addEventListener("input", updateRunbookBytes);
 }
 
 function init() {
