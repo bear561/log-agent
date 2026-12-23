@@ -13,7 +13,7 @@
       <span class="brand-mark" aria-hidden="true">LA</span>
       <div>
         <h1>logagent</h1>
-        <p>事件诊断控制台</p>
+        <p>日志取证与根因诊断台</p>
       </div>
     </div>
     <form id="connection-form" class="connection" autocomplete="off">
@@ -38,6 +38,12 @@
     </nav>
 
     <section id="view-incidents" class="view" role="tabpanel">
+      <header class="view-head">
+        <div class="workspace-title">
+          <h2>事故与报告</h2>
+          <p>查看事故根因报告、证据链与人工反馈。</p>
+        </div>
+      </header>
       <div class="toolbar">
         <div class="filters">
           <label>
@@ -69,8 +75,14 @@
     </section>
 
     <section id="view-chat" class="view hidden" role="tabpanel">
+      <header class="view-head">
+        <div class="workspace-title">
+          <h2>对话排查</h2>
+          <p>描述看到的现象，系统会并行查日志、代码与知识，给出带证据引用的结论。</p>
+        </div>
+      </header>
       <form id="chat-form" class="panel chat-form">
-        <h2>对话式排查</h2>
+        <h3>发起排查</h3>
         <label class="field">
           <span>问题</span>
           <textarea id="chat-question" rows="3" maxlength="4000" required placeholder="例如：payment-api 最近为什么支付超时？"></textarea>
@@ -92,6 +104,12 @@
     </section>
 
     <section id="view-runbooks" class="view hidden" role="tabpanel">
+      <header class="view-head">
+        <div class="workspace-title">
+          <h2>Runbook 管理</h2>
+          <p>维护排查与处置手册，分析员会在取证时自动检索这些内容。</p>
+        </div>
+      </header>
       <div class="toolbar">
         <div class="filters">
           <button type="button" class="btn btn-primary" id="runbook-new">新建 Runbook</button>
@@ -109,7 +127,10 @@
             <div class="detail-head">
               <div class="detail-title">
                 <h2>编辑 Runbook</h2>
-                <p id="runbook-status" class="muted" aria-live="polite">选择左侧文档或新建。</p>
+                <p class="status-row">
+                  <span id="runbook-status" class="muted" aria-live="polite">从左侧选择一份 Runbook，或新建。</span>
+                  <span id="runbook-dirty" class="dirty-flag hidden">有未保存修改</span>
+                </p>
               </div>
               <div class="actions-row">
                 <button type="button" class="btn btn-danger" id="runbook-delete" disabled>删除</button>
@@ -134,6 +155,12 @@
     </section>
 
     <section id="view-admin" class="view hidden" role="tabpanel">
+      <header class="view-head">
+        <div class="workspace-title">
+          <h2>系统配置</h2>
+          <p>接入日志源、服务与仓库。保存后下一次查询与分析立即生效，无需重启。</p>
+        </div>
+      </header>
       <nav class="subtabs" role="tablist" aria-label="系统配置分类">
         <button type="button" class="subtab active" id="subtab-sources" data-admin="sources" role="tab">日志源</button>
         <button type="button" class="subtab" id="subtab-services" data-admin="services" role="tab">服务与仓库</button>
@@ -158,7 +185,10 @@
               <div class="detail-head">
                 <div class="detail-title">
                   <h2>编辑日志源</h2>
-                  <p id="source-status" class="muted" aria-live="polite">选择左侧日志源或新建。</p>
+                  <p class="status-row">
+                    <span id="source-status" class="muted" aria-live="polite">选择左侧日志源或新建。</span>
+                    <span id="source-dirty" class="dirty-flag hidden">有未保存修改</span>
+                  </p>
                 </div>
                 <div class="actions-row">
                   <button type="button" class="btn" id="source-test">测试连接</button>
@@ -314,6 +344,7 @@
                   </label>
                 </div>
               </fieldset>
+              <p class="form-hint"><strong>测试连接不会保存配置。</strong> 点「保存」后生效；要让对话排查用到这个日志源，请到「服务与仓库」创建服务并勾选它。</p>
             </form>
           </article>
         </div>
@@ -337,7 +368,10 @@
               <div class="detail-head">
                 <div class="detail-title">
                   <h2>编辑服务</h2>
-                  <p id="service-status" class="muted" aria-live="polite">选择左侧服务或新建。</p>
+                  <p class="status-row">
+                    <span id="service-status" class="muted" aria-live="polite">选择左侧服务或新建。</span>
+                    <span id="service-dirty" class="dirty-flag hidden">有未保存修改</span>
+                  </p>
                 </div>
                 <div class="actions-row">
                   <button type="button" class="btn btn-danger" id="service-delete" disabled>删除</button>
@@ -376,7 +410,7 @@
                 <span>Runbook 路径标记（可选，仅元数据）</span>
                 <input id="service-runbook" type="text" maxlength="512" placeholder="payment-api.md">
               </label>
-              <p class="muted">保存会写入服务目录 YAML 并立即同步数据库；仓库会自动注册，可在「代码索引」页签触发索引。</p>
+              <p class="form-hint">保存会写入服务目录 YAML 并立即同步数据库；仓库会自动注册，可在「代码索引」页签触发索引。回到「对话排查」时，服务名填这里创建的服务名。</p>
             </form>
           </article>
         </div>

@@ -35,6 +35,11 @@ function storageGet(key) {
   }
 }
 
+function setDirty(flagId, dirty) {
+  const node = $(`#${flagId}`);
+  if (node) node.classList.toggle("hidden", !dirty);
+}
+
 function storageSet(key, value) {
   try {
     sessionStorage.setItem(key, value);
@@ -157,6 +162,8 @@ async function loadIncidents() {
     if (state.selectedId) {
       const exists = state.incidents.some((item) => item.id === state.selectedId);
       if (exists) await selectIncident(state.selectedId, { keepList: true });
+    } else if (state.incidents.length && !state.detail) {
+      await selectIncident(state.incidents[0].id, { keepList: true });
     }
   } catch (error) {
     count.textContent = "加载失败";
@@ -176,7 +183,9 @@ function renderIncidentList() {
   const container = $("#incident-list");
   container.replaceChildren();
   if (!state.incidents.length) {
-    container.append(el("p", { class: "muted", text: "暂无事故。" }));
+    container.append(
+      el("p", { class: "muted", text: "暂无事故。收到告警 Webhook 后会出现在这里。" }),
+    );
     return;
   }
   for (const item of state.incidents) {
@@ -249,7 +258,7 @@ function renderFeedbackList() {
         "div",
         { class: "feedback-item" },
         badge(entry.rating, entry.rating),
-        ` ${entry.actor || "-"} · ${formatTime(entry.created_at)}`,
+        ` ${entry.actor || "-"} / ${formatTime(entry.created_at)}`,
         entry.comment ? el("div", { text: entry.comment }) : null,
       ),
     );
@@ -691,6 +700,7 @@ function fillRunbookEditor({ name = "", content = "", selected = false, status }
   nameInput.disabled = selected;
   $("#runbook-content").value = content;
   if (status !== undefined) $("#runbook-status").textContent = status;
+  setDirty("runbook-dirty", false);
   updateRunbookBytes();
   setRunbookBusy(state.runbookBusy);
   renderRunbookList();
@@ -713,6 +723,9 @@ async function loadRunbooks() {
       setRunbookBusy(state.runbookBusy);
     }
     renderRunbookList();
+    if (!state.selectedRunbook && state.runbooks.length && !state.runbookBusy) {
+      await selectRunbook(state.runbooks[0].name);
+    }
   } catch (error) {
     state.runbooks = [];
     count.textContent = "加载失败";
@@ -729,7 +742,9 @@ function renderRunbookList() {
   if (!container) return;
   container.replaceChildren();
   if (!state.runbooks.length) {
-    container.append(el("p", { class: "muted", text: "暂无 runbook。" }));
+    container.append(
+      el("p", { class: "muted", text: "还没有 Runbook。点「新建 Runbook」写第一份排障手册。" }),
+    );
     return;
   }
   for (const item of state.runbooks) {
@@ -1006,13 +1021,16 @@ function renderAdminSourceList() {
   container.replaceChildren();
   if (!state.adminSources.length) {
     container.append(
-      el("p", { class: "muted", text: "暂无管理端日志源配置。" }),
+      el("p", { class: "muted", text: "还没有配置日志源。点「新建日志源」接入本机日志文件或日志平台。" }),
     );
     return;
   }
   for (const item of state.adminSources) {
     const target =
       item.config.path || item.config.base_url || item.config.url || "";
+    const defaultService = item.config.default_service
+      ? `服务 ${item.config.default_service}`
+      : "";
     container.append(
       el(
         "button",
@@ -1027,6 +1045,7 @@ function renderAdminSourceList() {
           { class: "incident-meta" },
           badge(item.kind, item.kind),
           badge(item.enabled ? "启用" : "停用", item.enabled ? "analyzed" : "closed"),
+          defaultService ? el("span", { text: defaultService }) : null,
           el("span", { text: target }),
         ),
       ),
@@ -1097,8 +1116,9 @@ function fillSourceForm(source, status) {
   }
   updateSourceKindVisibility();
   setSourceBusy(false);
+  setDirty("source-dirty", false);
   $("#source-status").textContent =
-    status || (source ? `已加载 ${source.name}。` : "新建日志源：填写配置后保存。");
+    status || (source ? `已加载 ${source.name}。` : "新建日志源：填写配置后点「保存」。");
   renderAdminSourceList();
 }
 
@@ -1126,6 +1146,14 @@ async function loadAdminSources() {
       setSourceBusy(state.sourceBusy);
     }
     renderAdminSourceList();
+    if (
+      state.adminPane === "sources" &&
+      !state.selectedSourceId &&
+      !state.sourceBusy &&
+      state.adminSources.length
+    ) {
+      selectAdminSource(state.adminSources[0].id);
+    }
   } catch (error) {
     if (summary) summary.textContent = "加载失败";
     toast(`加载日志源失败：${error.message}`, true);
@@ -1212,8 +1240,18 @@ async function testAdminSource() {
       },
     });
     const text = result.healthy ? "连接正常" : "不可用";
-    $("#source-status").textContent = `测试结果：${text}（${result.message}）`;
-    toast(result.healthy ? "日志源连接正常" : "日志源不可用", !result.healthy);
+    const unsaved = !$("#source-dirty").classList.contains("hidden");
+    $("#source-status").textContent =
+      `测试结果：${text}（${result.message}）` +
+      (unsaved ? "；当前修改尚未保存，点「保存」后生效。" : "");
+    toast(
+      result.healthy
+        ? unsaved
+          ? "连接正常；记得保存配置"
+          : "日志源连接正常"
+        : "日志源不可用",
+      !result.healthy,
+    );
   } catch (error) {
     $("#source-status").textContent = `测试失败：${error.message}`;
     toast(`测试日志源失败：${error.message}`, true);
@@ -1412,7 +1450,9 @@ function renderAdminServiceList() {
   if (!container) return;
   container.replaceChildren();
   if (!state.adminServices.length) {
-    container.append(el("p", { class: "muted", text: "暂无服务。" }));
+    container.append(
+      el("p", { class: "muted", text: "还没有服务。点「新建服务」把日志源、仓库和部署 commit 关联起来。" }),
+    );
     return;
   }
   for (const item of state.adminServices) {
@@ -1454,8 +1494,9 @@ function fillServiceForm(service, status) {
   }
   renderServiceLogSources((service && service.log_sources) || []);
   setServiceBusy(false);
+  setDirty("service-dirty", false);
   $("#service-status").textContent =
-    status || (service ? `已加载 ${service.service}。` : "选择左侧服务或新建。");
+    status || (service ? `已加载 ${service.service}。` : "从左侧选择服务，或新建一个。");
   renderAdminServiceList();
 }
 
@@ -1488,6 +1529,12 @@ async function loadAdminServices() {
       !state.adminServices.some((item) => item.service === state.selectedService)
     ) {
       resetServiceForm("当前服务不存在，可重新选择或新建。");
+    } else if (
+      !state.selectedService &&
+      !state.serviceBusy &&
+      state.adminServices.length
+    ) {
+      fillServiceForm(state.adminServices[0], `已加载 ${state.adminServices[0].service}。`);
     }
   } catch (error) {
     if (count) count.textContent = "加载失败";
@@ -1788,6 +1835,11 @@ function initEventHandlers() {
   $("#runbook-form").addEventListener("submit", saveRunbook);
   $("#runbook-delete").addEventListener("click", deleteRunbook);
   $("#runbook-content").addEventListener("input", updateRunbookBytes);
+  $("#runbook-form").addEventListener("input", () => setDirty("runbook-dirty", true));
+  $("#source-form").addEventListener("input", () => setDirty("source-dirty", true));
+  $("#source-form").addEventListener("change", () => setDirty("source-dirty", true));
+  $("#service-form").addEventListener("input", () => setDirty("service-dirty", true));
+  $("#service-form").addEventListener("change", () => setDirty("service-dirty", true));
   $("#source-new").addEventListener("click", startNewSource);
   $("#source-refresh").addEventListener("click", () => loadAdminSources());
   $("#source-form").addEventListener("submit", saveAdminSource);
