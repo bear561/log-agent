@@ -18,7 +18,9 @@ from logagent.tools.base import ToolContext
 
 
 def make_log_analyst_node(deps: GraphDeps):
+    """创建日志取证节点（闭包绑定运行时依赖）。"""
     async def log_analyst_node(state: AgentState) -> dict[str, Any]:
+        """日志取证入口：组装问题、计划、告警与共享证据上下文后进入 ReAct 循环。"""
         plan = state.get("plan")
         context: dict[str, Any] = {
             "question": state.get("question", ""),

@@ -16,6 +16,7 @@ _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 
 def utcnow() -> datetime:
+    """返回当前 UTC 时间。"""
     return datetime.now(UTC)
 
 
@@ -68,6 +69,7 @@ def resolve_window(
     default_hours: int = 1,
     now: datetime | None = None,
 ) -> tuple[datetime, datetime]:
+    """解析 since/until 为 (start, end) UTC 时间窗；缺省 end=now、start=end-default_hours。"""
     current = ensure_utc(now) if now else utcnow()
     end = parse_time(until, now=current, default=current)
     start = parse_time(since, now=current, default=end - timedelta(hours=default_hours))

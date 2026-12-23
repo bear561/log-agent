@@ -23,6 +23,7 @@ _PHP_FATAL = re.compile(
 
 
 def _clean_php_symbol(raw: str) -> str | None:
+    """去掉 PHP 栈帧符号中的参数列表与箭头/双冒号，统一为点分形式。"""
     symbol = raw.strip()
     if "(" in symbol:
         symbol = symbol.split("(", 1)[0]
@@ -39,6 +40,7 @@ class PhpParser(StacktraceParser):
     language = "php"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 PHP 堆栈行（#N path(line): Class->method()）。"""
         frames: list[StackFrame] = []
         for line in text.splitlines():
             match = _PHP_FRAME.match(line)

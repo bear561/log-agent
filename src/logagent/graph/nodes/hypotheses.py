@@ -53,9 +53,11 @@ def ground_draft(
 
 
 def make_generate_hypotheses_node(deps: GraphDeps):
+    """创建假设生成节点（闭包绑定运行时依赖）。"""
     async def generate_hypotheses_node(
         state: AgentState,
     ) -> dict[str, Any]:
+        """调用强模型生成报告草稿；引用校验失败时先让模型修正一次，仍失败则降级。"""
         budget = state["budget"]
         if reason := budget.exhausted(deps.now()):
             budget.flag(reason)

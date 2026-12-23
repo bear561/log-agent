@@ -21,6 +21,7 @@ _lock = asyncio.Lock()
 
 
 async def get_arq_pool() -> ArqRedis:
+    """懒加载并复用进程内共享的 Arq Redis 连接池。"""
     global _pool
     async with _lock:
         if _pool is None:
@@ -33,6 +34,7 @@ async def get_arq_pool() -> ArqRedis:
 async def enqueue_job(
     function: str, *args: Any, job_id: str | None = None
 ) -> None:
+    """向 worker 投递任务；提供 job_id 时依赖 Arq 去重实现幂等。"""
     pool = await get_arq_pool()
     if job_id:
         await pool.enqueue_job(function, *args, _job_id=job_id)
@@ -41,6 +43,7 @@ async def enqueue_job(
 
 
 async def close_arq_pool() -> None:
+    """关闭进程内共享的 Arq 连接池并重置缓存。"""
     global _pool
     if _pool is not None:
         await _pool.aclose()

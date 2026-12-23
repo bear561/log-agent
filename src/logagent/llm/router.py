@@ -37,7 +37,7 @@ class ModelRouter:
     """两级模型路由：规划/归一化用便宜模型，推理用强模型。
 
     协议由配置决定；两种适配器暴露相同的契约。
-    按租户覆盖模型将在 P2+ 的租户配置中实现。
+    当前仅按全局配置路由，未实现租户级模型覆盖。
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -49,12 +49,14 @@ class ModelRouter:
         return bool(self._settings.llm_api_key and self._settings.llm_model)
 
     def model_for(self, tier: Tier) -> str:
+        """返回档位对应模型名：cheap 配置了专用模型则用之，否则统一用主模型。"""
         settings = self._settings
         if tier == "cheap" and settings.llm_cheap_model:
             return settings.llm_cheap_model
         return settings.llm_model or ""
 
     def client_for(self, tier: Tier) -> LLMClient:
+        """按 tier 懒加载并缓存对应协议客户端；未配置时抛 LLMNotConfiguredError。"""
         # 客户端按 tier 懒加载并缓存，避免重复建连
         if not self.configured:
             raise LLMNotConfiguredError(_NOT_CONFIGURED_HINT)
@@ -90,6 +92,7 @@ class ModelRouter:
         max_tokens: int = 16000,
         json_mode: bool = False,
     ) -> LLMResponse:
+        """按档位发起补全并记录请求数、错误数与 token 指标。"""
         client = self.client_for(tier)
         try:
             response = await client.complete(

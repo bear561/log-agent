@@ -31,10 +31,12 @@ class BudgetState(BaseModel):
 
     @property
     def tokens_used(self) -> int:
+        """已消耗的总 token 数（输入 + 输出）。"""
         return self.tokens_in + self.tokens_out
 
     @classmethod
     def from_settings(cls, settings: Settings) -> BudgetState:
+        """从全局配置读取三类预算上限构造初始预算。"""
         return cls(
             max_tool_calls=settings.agent_max_tool_calls,
             max_tokens=settings.agent_max_tokens,
@@ -42,13 +44,16 @@ class BudgetState(BaseModel):
         )
 
     def record_usage(self, usage: Usage) -> None:
+        """累加一次模型调用的输入/输出 token。"""
         self.tokens_in += usage.tokens_in
         self.tokens_out += usage.tokens_out
 
     def record_tool_calls(self, count: int = 1) -> None:
+        """累加已执行的工具调用次数。"""
         self.tool_calls_used += count
 
     def flag(self, name: str) -> None:
+        """记录去重后的降级标记，用于报告与指标。"""
         if name not in self.degraded_flags:
             self.degraded_flags.append(name)
 

@@ -46,11 +46,13 @@ class ChatRequest(BaseModel):
 
 
 async def enqueue_run(run_id: str) -> None:
+    """投递一次聊天运行；job_id 复用 run_id 避免重复入队。"""
     # 用 run_id 作为 job_id：重复投递不会产生重复任务
     await enqueue_job("run_chat", run_id, job_id=f"chat:{run_id}")
 
 
 def _get_run(db: Session, run_id: str, tenant: str) -> AgentRun:
+    """按租户读取运行记录，跨租户或不存在统一返回 404。"""
     run = (
         db.query(AgentRun)
         .filter(AgentRun.id == run_id, AgentRun.tenant_id == tenant)
@@ -62,6 +64,7 @@ def _get_run(db: Session, run_id: str, tenant: str) -> AgentRun:
 
 
 def _run_status(run_id: str, tenant: str) -> str | None:
+    """在独立会话中查询运行状态，供 SSE 心跳检测 worker 是否已结束。"""
     with session_scope() as session:
         run = (
             session.query(AgentRun)
@@ -77,6 +80,7 @@ async def create_chat(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """创建聊天运行记录并异步投递 worker；LLM 未配置返回 503。"""
     settings = get_settings()
     if not (settings.llm_api_key and settings.llm_model):
         raise HTTPException(status_code=503, detail=_LLM_NOT_CONFIGURED)
@@ -115,6 +119,7 @@ async def get_chat(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """返回运行状态、答案、证据与 token 统计。"""
     run = _get_run(db, run_id, tenant)
     return {
         "run_id": run.id,
@@ -137,9 +142,11 @@ async def chat_events(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
+    """通过 SSE 回放/实时推送本次运行事件；无终止事件时以数据库状态兜底收尾。"""
     _get_run(db, run_id, tenant)
 
     async def stream():
+        """从 Redis Stream 持续读取事件并转为 SSE，每 5 秒无事件发一次心跳。"""
         settings = get_settings()
         redis = aioredis.from_url(settings.redis_url, decode_responses=True)
         key = event_key(run_id)

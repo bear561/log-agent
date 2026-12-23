@@ -22,6 +22,7 @@ class PythonParser(StacktraceParser):
     language = "python"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """匹配 Python traceback 中的 File 行并提取路径、行号与函数名。"""
         frames: list[StackFrame] = []
         for match in _PYTHON_FRAME.finditer(text):
             frames.append(

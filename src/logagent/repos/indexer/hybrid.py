@@ -121,6 +121,7 @@ class HybridCodeSearch:
         language: str | None = None,
         limit: int = 10,
     ) -> CodeSearchResult:
+        """执行混合检索并记录各 backend 的检索延迟。"""
         started = time.perf_counter()
         try:
             return self._search(
@@ -147,6 +148,7 @@ class HybridCodeSearch:
         limit: int,
         reason: str,
     ) -> CodeSearchResult:
+        """向量路不可用时回退到纯 FTS，并标记降级原因。"""
         result = self._fts._result_from_scope(
             tenant_id,
             query,
@@ -161,6 +163,7 @@ class HybridCodeSearch:
         )
 
     def _embed_query(self, query: str) -> list[float] | None:
+        """把查询文本向量化并校验维度/有限性；失败返回 None。"""
         try:
             vectors = self._embedder.embed([query])
             if len(vectors) != 1:
@@ -188,6 +191,7 @@ class HybridCodeSearch:
         language: str | None,
         limit: int,
     ) -> CodeSearchResult:
+        """FTS 与向量双路召回 → RRF 融合 → 可选重排，任一路失败均显式降级。"""
         stripped, clamped = _validate_search_args(
             query,
             repo_id,

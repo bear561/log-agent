@@ -20,7 +20,9 @@ from logagent.prompts import load_prompt
 
 
 def make_synthesize_node(deps: GraphDeps):
+    """创建综合节点（闭包绑定运行时依赖）。"""
     async def synthesize_node(state: AgentState) -> dict[str, Any]:
+        """按证据目录生成聊天结论；引用悬空时先重试，最终仍悬空则过滤并降级。"""
         budget = state["budget"]
         evidence = state.get("evidence", [])
         known_ids = {item.id for item in evidence}

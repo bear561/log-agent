@@ -26,6 +26,7 @@ class RustParser(StacktraceParser):
     language = "rust"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 Rust backtrace 中的 `N: symbol` + `at path:line` 结构。"""
         lines = text.splitlines()
         frames: list[StackFrame] = []
         index = 0

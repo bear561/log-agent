@@ -17,6 +17,7 @@ from logagent.storage.db import session_scope
 
 
 def _run_index(tenant_id: str, repo_id: str, commit: str) -> None:
+    """在独立会话中执行同步索引管线（供工作线程调用）。"""
     settings = get_settings()
     with session_scope() as session:
         RepoIndexer(settings).index(

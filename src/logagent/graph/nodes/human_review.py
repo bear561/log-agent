@@ -30,6 +30,7 @@ _THRESHOLD_RANK: dict[str, int | None] = {
 def review_required(
     alert: AlertPayload | None, severity_threshold: str
 ) -> bool:
+    """判断告警严重级别是否达到需要人工确认的阈值；never 表示从不拦截。"""
     threshold = _THRESHOLD_RANK.get(severity_threshold)
     if threshold is None:
         return False
@@ -41,7 +42,9 @@ def review_required(
 
 
 def make_human_review_node(deps: GraphDeps):
+    """创建人工确认节点（闭包绑定运行时依赖）。"""
     async def human_review_node(state: AgentState) -> dict[str, Any]:
+        """达到阈值时 interrupt 等待人工批准/驳回，恢复后把脱敏结论写入 review。"""
         budget = state["budget"]
         if state.get("mode") != "alert" or not review_required(
             state.get("alert"),

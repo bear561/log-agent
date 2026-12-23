@@ -46,6 +46,7 @@ class NotificationService:
         event: str,
         text: str | None = None,
     ) -> list[str]:
+        """为事故事件按渠道幂等创建待投递记录，返回各投递 ID（含已存在的）。"""
         message = NotificationMessage(
             event=event,
             tenant_id=incident.tenant_id,
@@ -119,6 +120,7 @@ def notification_job_id(delivery_id: str, attempts: int) -> str:
 def list_due_delivery_refs(
     db: Session, *, now: datetime, limit: int = 100
 ) -> list[tuple[str, int]]:
+    """查出已到重试时间的 pending 投递，返回 (投递 ID, 已尝试次数)。"""
     rows = (
         db.query(NotificationDelivery)
         .filter(
@@ -135,6 +137,7 @@ def list_due_delivery_refs(
 def list_due_delivery_ids(
     db: Session, *, now: datetime, limit: int = 100
 ) -> list[str]:
+    """只返回到期待投递记录的 ID 列表。"""
     return [
         delivery_id
         for delivery_id, _ in list_due_delivery_refs(

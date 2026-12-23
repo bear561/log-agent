@@ -26,6 +26,7 @@ class Reranker(Protocol):
 
 
 def _endpoint(base_url: str, suffix: str) -> str:
+    """拼出端点 URL；若 base_url 已以目标后缀结尾则不重复拼接。"""
     base = base_url.rstrip("/")
     if base.endswith(suffix):
         return base
@@ -51,6 +52,7 @@ class HttpReranker:
         self._max_chars = max(1, max_chars)
 
     def rerank(self, query: str, documents: list[str]) -> list[float]:
+        """调用 rerank 端点并返回与 documents 同序的相关性分数。"""
         if not documents:
             return []
         payload: dict[str, object] = {
@@ -111,6 +113,7 @@ class HttpReranker:
 
 
 def build_reranker(settings: Settings) -> Reranker | None:
+    """按配置构建 HTTP reranker；未配置 base_url 时返回 None。"""
     if not settings.rerank_base_url:
         return None
     return HttpReranker(

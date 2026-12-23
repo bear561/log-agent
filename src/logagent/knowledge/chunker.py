@@ -27,6 +27,7 @@ def chunk_markdown(
     max_chars: int = MAX_CHUNK_CHARS,
     max_lines: int = MAX_CHUNK_LINES,
 ) -> list[RunbookChunk]:
+    """按一/二级标题分节，再按行数或字符上限切块并生成稳定内容 ID。"""
     if not text or not text.strip():
         return []
     raw_lines = text.splitlines()
@@ -57,6 +58,7 @@ def chunk_markdown(
         char_count = 0
 
         def flush(current_heading: str) -> None:
+            """把当前缓冲区（去掉首尾空行）落为一个 chunk 并清空。"""
             nonlocal buffer, char_count
             while buffer and not buffer[0][1].strip():
                 buffer.pop(0)

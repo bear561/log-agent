@@ -17,11 +17,13 @@ router = APIRouter(tags=["health"])
 
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
+    """存活探针：进程可响应即返回 ok。"""
     return {"status": "ok"}
 
 
 @router.get("/readyz")
 async def readyz() -> dict[str, str]:
+    """就绪探针：数据库不可用时返回 503。"""
     if not check_database():
         raise HTTPException(status_code=503, detail="database unavailable")
     return {"status": "ready", "database": "ok"}

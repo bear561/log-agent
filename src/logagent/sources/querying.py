@@ -16,6 +16,7 @@ from logagent.models.log import Bucket, FieldFilter, FieldOp, LogEvent, LogQuery
 
 
 def get_field(event: LogEvent, name: str) -> Any:
+    """按字段名读取日志事件属性，支持 attrs.* 嵌套路径。"""
     if name in {"ts", "timestamp", "time"}:
         return event.ts
     if name == "service":
@@ -43,12 +44,14 @@ def get_field(event: LogEvent, name: str) -> Any:
 
 
 def _equals(left: Any, right: Any) -> bool:
+    """忽略大小写与首尾空白比较两个值（None 只等于 None）。"""
     if left is None or right is None:
         return left is right
     return str(left).strip().lower() == str(right).strip().lower()
 
 
 def _match_filter(event: LogEvent, flt: FieldFilter) -> bool:
+    """按操作符执行单字段过滤（EQ/NE/CONTAINS/PREFIX/IN/RANGE）。"""
     left = get_field(event, flt.field)
     right = flt.value
 
@@ -74,6 +77,7 @@ def _match_filter(event: LogEvent, flt: FieldFilter) -> bool:
 
 
 def matches(event: LogEvent, query: LogQuery) -> bool:
+    """判断事件是否满足查询的时间窗、服务、级别、过滤条件与关键词。"""
     if not (query.start <= event.ts <= query.end):
         return False
 
@@ -106,10 +110,12 @@ def matches(event: LogEvent, query: LogQuery) -> bool:
 
 
 def filter_events(events: list[LogEvent], query: LogQuery) -> list[LogEvent]:
+    """过滤出满足查询条件的事件。"""
     return [event for event in events if matches(event, query)]
 
 
 def apply_query(events: list[LogEvent], query: LogQuery) -> list[LogEvent]:
+    """内存执行查询：过滤、按时间排序并截断到 limit。"""
     matched = filter_events(events, query)
     matched.sort(key=lambda event: event.ts, reverse=query.order == "desc")
     return matched[: query.limit]
@@ -118,6 +124,7 @@ def apply_query(events: list[LogEvent], query: LogQuery) -> list[LogEvent]:
 def aggregate_events(
     events: list[LogEvent], query: LogQuery, group_by: list[str]
 ) -> list[Bucket]:
+    """按 group_by 字段对匹配事件分组计数，按计数倒序返回。"""
     counts: dict[tuple[str, ...], int] = defaultdict(int)
     for event in filter_events(events, query):
         key = tuple(str(get_field(event, field) or "") for field in group_by)

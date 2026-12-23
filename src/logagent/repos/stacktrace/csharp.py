@@ -23,6 +23,7 @@ class CSharpParser(StacktraceParser):
     language = "csharp"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 C# 堆栈行（at Namespace.Type.Method(...) in path:line）。"""
         frames: list[StackFrame] = []
         for line in text.splitlines():
             match = _CSHARP_FRAME.match(line)

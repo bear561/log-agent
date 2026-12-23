@@ -32,6 +32,7 @@ router = APIRouter(prefix="/v1/im", tags=["im"])
 
 
 def _declared_too_large(value: str | None, limit: int) -> bool:
+    """在读取 body 前按 Content-Length 拒绝超大请求。"""
     if not value:
         return False
     try:
@@ -41,6 +42,7 @@ def _declared_too_large(value: str | None, limit: int) -> bool:
 
 
 def _client_ip(request: Request) -> str | None:
+    """取客户端 IP 供审计记录使用。"""
     return request.client.host if request.client else None
 
 
@@ -51,6 +53,7 @@ async def inbound_im(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> Any:
+    """接收 IM 消息：校验大小/签名、归一化提问，创建 AgentRun 并入队 run_chat。"""
     if provider not in ("generic", "slack"):
         raise HTTPException(status_code=404, detail="unsupported im provider")
     settings = get_settings()

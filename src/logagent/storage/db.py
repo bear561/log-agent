@@ -21,6 +21,7 @@ from logagent.config import get_settings
 
 @lru_cache(maxsize=1)
 def get_engine() -> Engine:
+    """按配置创建并缓存 SQLAlchemy 引擎（SQLite 关闭线程限制，其他库加连接超时）。"""
     settings = get_settings()
     if settings.database_url.startswith("sqlite"):
         connect_args: dict[str, object] = {"check_same_thread": False}
@@ -35,6 +36,7 @@ def get_engine() -> Engine:
 
 @lru_cache(maxsize=1)
 def get_session_factory() -> sessionmaker[Session]:
+    """按配置创建并缓存会话工厂（禁用提交后过期与自动 flush）。"""
     return sessionmaker(bind=get_engine(), expire_on_commit=False, autoflush=False)
 
 
@@ -62,6 +64,7 @@ def session_scope() -> Iterator[Session]:
 
 
 def check_database() -> bool:
+    """执行 SELECT 1 探测数据库连通性，异常时返回 False。"""
     try:
         with get_engine().connect() as connection:
             connection.execute(text("SELECT 1"))

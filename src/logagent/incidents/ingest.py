@@ -55,6 +55,7 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def _canonical_key(provider: str, alert: AlertPayload) -> str:
+    """对告警关键字段（排除 raw）做稳定序列化并取 SHA-1，用于内容追踪。"""
     canonical = json.dumps(
         alert.model_dump(mode="json", exclude={"raw"}),
         sort_keys=True,
@@ -67,6 +68,7 @@ def _canonical_key(provider: str, alert: AlertPayload) -> str:
 
 
 def _title(alert: AlertPayload) -> str:
+    """生成展示标题「告警名 @ 服务名」，超长截断到 512 字符。"""
     title = f"{alert.name} @ {alert.service}" if alert.service else alert.name
     return title[:512]
 
@@ -98,6 +100,7 @@ class AlertIngestService:
         actor: str = "webhook",
         ip: str | None = None,
     ) -> IngestBatchResult:
+        """逐条处理本批告警：幂等命中直接回放，否则在事务内完成去重/建单/通知。"""
         now = ensure_utc(self._clock())
         alerts = normalize_alerts(
             provider,
@@ -157,6 +160,7 @@ class AlertIngestService:
         header_key: str | None,
         index: int,
     ) -> str:
+        """优先使用调用方幂等头，否则生成一次性 key 交由指纹去重合并。"""
         base = (header_key or "").strip()
         if base:
             return f"{base[:100]}:{index}"
@@ -168,6 +172,7 @@ class AlertIngestService:
     def _find_event(
         self, db: Session, tenant_id: str, idempotency_key: str
     ) -> AlertEvent | None:
+        """按租户 + 幂等键查询已落库的告警事件。"""
         return (
             db.query(AlertEvent)
             .filter(
@@ -185,6 +190,7 @@ class AlertIngestService:
         actor: str,
         ip: str | None,
     ) -> IngestOutcome:
+        """幂等命中时回放既有结果，并记录 replay 审计。"""
         incident = db.get(Incident, event.incident_id)
         record_audit(
             db,
@@ -225,6 +231,7 @@ class AlertIngestService:
     def _latest_incident(
         self, db: Session, tenant_id: str, fingerprint: str
     ) -> Incident | None:
+        """取该指纹最近活跃的事故，作为去重/风暴判定的基线。"""
         return (
             db.query(Incident)
             .filter(
@@ -255,6 +262,7 @@ class AlertIngestService:
 
     @staticmethod
     def _snapshot(incident: Incident) -> IncidentSnapshot:
+        """把 ORM 事故转成去重决策使用的只读快照，并统一时间时区。"""
         return IncidentSnapshot(
             id=incident.id,
             status=incident.status,
@@ -280,6 +288,7 @@ class AlertIngestService:
         actor: str,
         ip: str | None,
     ) -> tuple[IngestOutcome, list[str]]:
+        """在进程内锁 + Postgres advisory lock 下串行处理同一指纹的告警。"""
         fingerprint = compute_fingerprint(tenant_id, alert)
         lock_key = (tenant_id, fingerprint)
         with _fingerprint_locks_guard:
@@ -313,6 +322,7 @@ class AlertIngestService:
         ip: str | None,
         fingerprint: str,
     ) -> tuple[IngestOutcome, list[str]]:
+        """执行去重决策、写入事件/审计，并在建单或风暴开始时生成通知任务。"""
         existing = self._latest_incident(db, tenant_id, fingerprint)
         snapshot = self._snapshot(existing) if existing is not None else None
         decision = decide(
@@ -426,6 +436,7 @@ class AlertIngestService:
         fingerprint: str,
         now: datetime,
     ) -> Incident:
+        """按决策新建事故或更新既有事故；新风暴窗口会重置已通知标记。"""
         if decision.action == "create" or existing is None:
             incident = Incident(
                 tenant_id=tenant_id,

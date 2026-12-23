@@ -44,6 +44,7 @@ class ChunkResult(BaseModel):
 
 
 def _bracket_delta(line: str) -> int:
+    """计算一行中圆/花/方括号的净开合数，用于判断多行语句是否结束。"""
     return (
         line.count("(")
         + line.count("{")
@@ -86,6 +87,7 @@ def _extract_context_lines(
 def _fallback_chunks(
     path: str, lines: list[str], language: str | None
 ) -> list[SourceChunk]:
+    """按固定窗口 + 重叠行切块，跳过全空窗口。"""
     chunks: list[SourceChunk] = []
     effective_language = language or "text"
     step = FALLBACK_WINDOW_LINES - FALLBACK_OVERLAP_LINES
@@ -117,6 +119,7 @@ def _symbol_chunks(
     language: str,
     symbols: list[SymbolInfo],
 ) -> list[SourceChunk]:
+    """按符号生成切块，前置 import/package 上下文并对超长符号滑动切分。"""
     context_lines = _extract_context_lines(lines, symbols[0].start_line)
     window = max(20, MAX_CHUNK_LINES - len(context_lines))
     overlap = min(10, window // 4)

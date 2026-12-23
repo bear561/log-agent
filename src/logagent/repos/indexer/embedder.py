@@ -36,6 +36,7 @@ class EmbeddingProvider(Protocol):
 
 
 def _endpoint(base_url: str, suffix: str) -> str:
+    """拼出端点 URL；若 base_url 已以目标后缀结尾则不重复拼接。"""
     base = base_url.rstrip("/")
     if base.endswith(suffix):
         return base
@@ -45,6 +46,7 @@ def _endpoint(base_url: str, suffix: str) -> str:
 def _validate_vectors(
     vectors: object, *, expected_count: int, dimensions: int
 ) -> list[list[float]]:
+    """校验向量数量、维度及数值有限性，异常时抛 EmbeddingError。"""
     if not isinstance(vectors, list) or len(vectors) != expected_count:
         raise EmbeddingError("embedding response count mismatch")
     cleaned: list[list[float]] = []
@@ -73,6 +75,7 @@ class HashEmbeddingProvider:
         self.dimensions = dimensions
 
     def _vector(self, text: str) -> list[float]:
+        """把文本按词袋哈希到固定维度并做 L2 归一化。"""
         vector = [0.0] * self.dimensions
         for token in _TOKEN_RE.findall((text or "").lower()):
             digest = hashlib.sha256(token.encode("utf-8")).digest()
@@ -113,6 +116,7 @@ class HttpEmbeddingProvider:
         self._max_chars = max(1, max_chars)
 
     def _embed_batch(self, batch: list[str]) -> list[list[float]]:
+        """向兼容端点发送一批文本，按 index 排序并校验返回向量。"""
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
@@ -151,6 +155,7 @@ class HttpEmbeddingProvider:
         )
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        """脱敏截断后分批请求 embedding 并合并结果。"""
         if not texts:
             return []
         cleaned = [redact(text or "")[: self._max_chars] for text in texts]
@@ -162,6 +167,7 @@ class HttpEmbeddingProvider:
 
 
 def build_embedding_provider(settings: Settings) -> EmbeddingProvider | None:
+    """按配置构建 embedding provider；none 或缺少 base_url 时返回 None。"""
     if settings.embedding_provider == "none":
         return None
     if settings.embedding_provider == "hash":

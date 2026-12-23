@@ -60,6 +60,7 @@ class FakeSource(LogSource):
         )
 
     def capabilities(self) -> SourceCapabilities:
+        """声明假日志源支持检索、聚合与字段 schema，时间窗上限 168 小时。"""
         return SourceCapabilities(
             search=True,
             aggregate=True,
@@ -81,10 +82,12 @@ class FakeSource(LogSource):
         return [FieldInfo(name=name) for name in sorted(names)]
 
     def all_events(self) -> list[LogEvent]:
+        """返回内部事件列表的浅拷贝。"""
         return list(self._events)
 
     @staticmethod
     def _generate(*, now: datetime, seed: int, count: int) -> list[LogEvent]:
+        """按固定种子生成倒序排列的演示日志事件。"""
         rng = random.Random(seed)
         events: list[LogEvent] = []
         for index in range(count):

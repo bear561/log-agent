@@ -27,6 +27,7 @@ class CatalogLoadError(ValueError):
 
 
 def _format_validation_error(exc: ValidationError) -> str:
+    """把 Pydantic 校验错误格式化为「字段: 原因」列表字符串。"""
     details: list[str] = []
     for error in exc.errors():
         loc = ".".join(str(part) for part in error.get("loc", ())) or "<root>"

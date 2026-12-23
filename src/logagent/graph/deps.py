@@ -39,12 +39,15 @@ class GraphDeps:
     knowledge: KnowledgeServices | None = None
 
     def tool_registry(self) -> ToolRegistry:
+        """构建单次日志分析运行使用的日志工具注册表。"""
         return ToolRegistry(build_log_tools())
 
     def code_tool_registry(self) -> ToolRegistry:
+        """构建单次代码分析运行使用的代码工具注册表。"""
         return ToolRegistry(build_code_tools())
 
     def knowledge_tool_registry(self) -> ToolRegistry:
+        """构建单次知识分析运行使用的知识工具注册表。"""
         return ToolRegistry(build_knowledge_tools())
 
 

@@ -34,6 +34,7 @@ class SourceRegistry:
         self._sources[source.name] = source
 
     def get(self, name: str) -> LogSource:
+        """按名称取日志源，未知名称抛 ValueError 并列出可用项。"""
         try:
             return self._sources[name]
         except KeyError as exc:

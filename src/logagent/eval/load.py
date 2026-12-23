@@ -3,7 +3,7 @@
 @File    : src/logagent/eval/load.py
 @Time    : 2026-12-19
 @Author  : Xiong Jie
-@Desc    : P5 告警入库负载回放：千级告警/天、去重率与 P95 延迟基线
+@Desc    : 告警入库负载回放：千级告警/天、去重率与 P95 延迟基线
 """
 
 from __future__ import annotations
@@ -48,10 +48,12 @@ class LoadReport(BaseModel):
 
     @property
     def failed_gates(self) -> list[str]:
+        """返回未通过的门禁名称列表。"""
         return [gate.name for gate in self.gates if not gate.passed]
 
 
 def _percentile(values: list[float], percentile: float) -> float:
+    """用最近秩法计算百分位数；空列表返回 0.0。"""
     if not values:
         return 0.0
     ordered = sorted(values)
@@ -60,6 +62,7 @@ def _percentile(values: list[float], percentile: float) -> float:
 
 
 def _default_scope() -> tuple[Any, Any]:
+    """创建内存 SQLite 引擎与会话作用域，供负载测试默认使用。"""
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -70,6 +73,7 @@ def _default_scope() -> tuple[Any, Any]:
 
     @contextmanager
     def scope():
+        """内存库会话作用域：正常提交、异常回滚并关闭会话。"""
         session: Session = factory()
         try:
             yield session

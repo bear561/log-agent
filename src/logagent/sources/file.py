@@ -55,6 +55,7 @@ _KNOWN_KEYS = {
 
 
 def _first(payload: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """按候选键顺序取第一个非空值，用于兼容不同日志字段别名。"""
     for key in keys:
         value = payload.get(key)
         if value not in (None, ""):
@@ -63,6 +64,7 @@ def _first(payload: dict[str, Any], keys: tuple[str, ...]) -> Any:
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
+    """解析 ISO8601 字符串或秒/毫秒时间戳为 UTC datetime，失败返回 None。"""
     if isinstance(value, (int, float)):
         seconds = float(value)
         if seconds > 1e11:  # 毫秒时间戳
@@ -84,6 +86,7 @@ def _parse_timestamp(value: Any) -> datetime | None:
 
 
 def _stringify(value: Any) -> str:
+    """把任意 JSON 标量/对象转为字符串，None 返回空串。"""
     if isinstance(value, str):
         return value
     if value is None:
@@ -112,6 +115,7 @@ class FileSource(LogSource):
         self._cache: tuple[int, int, list[LogEvent]] | None = None
 
     def capabilities(self) -> SourceCapabilities:
+        """声明文件源支持检索、聚合与字段 schema，时间窗上限 168 小时。"""
         return SourceCapabilities(
             search=True,
             aggregate=True,
@@ -121,6 +125,7 @@ class FileSource(LogSource):
         )
 
     async def search(self, query: LogQuery) -> list[LogEvent]:
+        """在工作线程加载文件后执行内存查询。"""
         events = await asyncio.to_thread(self._load)
         return apply_query(events, query)
 
@@ -129,6 +134,7 @@ class FileSource(LogSource):
         return aggregate_events(events, query, group_by)
 
     async def fields(self, service: str | None = None) -> list[FieldInfo]:
+        """基于前 200 条日志汇总可用字段名。"""
         events = await asyncio.to_thread(self._load)
         names = {"ts", "service", "level", "message", "trace_id", "host"}
         for event in events[:200]:
@@ -139,6 +145,7 @@ class FileSource(LogSource):
         return self.path.is_file()
 
     def _load(self) -> list[LogEvent]:
+        """逐行解析文件，并按 mtime/size 缓存解析结果避免重复读取。"""
         if not self.path.is_file():
             return []
 
@@ -161,6 +168,7 @@ class FileSource(LogSource):
         return events
 
     def _parse_line(self, line: str, line_no: int) -> LogEvent | None:
+        """解析单行：合法 JSON 对象走结构化映射，否则按纯文本规则解析。"""
         stripped = line.strip()
         if not stripped:
             return None
@@ -177,6 +185,7 @@ class FileSource(LogSource):
     def _from_mapping(
         self, payload: dict[str, Any], raw: str, line_no: int
     ) -> LogEvent:
+        """把 JSON 行映射为 LogEvent，未知字段收进 attrs。"""
         timestamp = _parse_timestamp(_first(payload, _TS_KEYS)) or utcnow()
         message = _first(payload, _MESSAGE_KEYS)
         attrs: dict[str, Any] = {}
@@ -202,6 +211,7 @@ class FileSource(LogSource):
         )
 
     def _from_text(self, line: str, line_no: int) -> LogEvent:
+        """把纯文本行解析为 LogEvent，尝试识别行首时间戳与日志级别。"""
         timestamp = utcnow()
         match = _TIMESTAMP_AT_START.match(line)
         if match:
@@ -221,6 +231,7 @@ class FileSource(LogSource):
 
     # 保留用于调试/内省。
     def sample(self, limit: int = 10) -> list[dict[str, Any]]:
+        """返回文件末尾若干条事件的字典形式，便于调试查看。"""
         events = self._load()[-limit:]
         return [
             {
@@ -234,6 +245,7 @@ class FileSource(LogSource):
         ]
 
     def _field_names(self) -> list[str]:
+        """汇总文件内全部 attrs 字段名（排序去重）。"""
         events = self._load()
         return sorted({field for event in events for field in event.attrs})
 

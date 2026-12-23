@@ -18,6 +18,7 @@ EVENT_MAXLEN = 2000
 
 
 def event_key(run_id: str) -> str:
+    """生成某次运行的事件 Stream 键。"""
     return f"{EVENT_KEY_PREFIX}{run_id}"
 
 
@@ -40,6 +41,7 @@ class RedisEventSink:
         self._ttl = ttl_seconds
 
     async def publish(self, event: dict[str, Any]) -> None:
+        """序列化事件写入有长度上限的 Stream；done 事件到达后设置 TTL。"""
         payload = json.dumps(event, ensure_ascii=False, default=str)
         await self._redis.xadd(self._key, {"data": payload}, maxlen=EVENT_MAXLEN)
         if event.get("type") == "done":

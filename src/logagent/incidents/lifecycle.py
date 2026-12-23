@@ -35,10 +35,12 @@ class InvalidTransition(ValueError):
 
 
 def can_transition(current: IncidentStatus, target: IncidentStatus) -> bool:
+    """判断当前状态是否允许转换到目标状态。"""
     return target in ALLOWED_TRANSITIONS.get(current, frozenset())
 
 
 def ensure_transition(current: IncidentStatus, target: IncidentStatus) -> None:
+    """校验状态转换合法性，非法时抛出 InvalidTransition。"""
     if not can_transition(current, target):
         raise InvalidTransition(
             f"invalid transition: {current.value} -> {target.value}"

@@ -118,6 +118,7 @@ class IncidentReport(BaseModel):
     review_comment: str | None = None
 
     def dangling_evidence_ids(self) -> list[str]:
+        """返回假设中引用但不在报告证据列表里的悬空证据 ID。"""
         known = {item.id for item in self.evidence}
         return [
             evidence_id

@@ -52,14 +52,17 @@ class IndexRequest(BaseModel):
 
 
 async def actor_name(x_actor: str | None = Header(default=None)) -> str:
+    """从 X-Actor 请求头读取操作人，缺省记为 api。"""
     return x_actor or "api"
 
 
 def _client_ip(request: Request) -> str | None:
+    """取客户端 IP 供审计记录使用。"""
     return request.client.host if request.client else None
 
 
 def _serialize_repo(row: Repo) -> dict[str, Any]:
+    """序列化仓库基础信息。"""
     return {
         "id": row.id,
         "name": row.name,
@@ -74,6 +77,7 @@ def _serialize_repo(row: Repo) -> dict[str, Any]:
 
 
 def _updated_key(row: RepoCommit) -> tuple[int, float, str]:
+    """索引记录排序键：有更新时间的优先，再按时间与 commit。"""
     if row.updated_at is None:
         return (0, 0.0, row.commit)
     return (1, ensure_utc(row.updated_at).timestamp(), row.commit)
@@ -84,6 +88,7 @@ def list_repos(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """列出当前租户注册的全部仓库。"""
     rows = (
         db.query(Repo)
         .filter(Repo.tenant_id == tenant)
@@ -101,6 +106,7 @@ def register_repo(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """注册仓库：解析访问 URL、按 (provider, name) 查重并记录审计。"""
     try:
         repo_entry = RepoEntry(
             provider=payload.provider,
@@ -170,6 +176,7 @@ async def request_index(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """登记待索引 commit 并投递后台索引任务；支持短 SHA 前缀匹配已有记录。"""
     repo = (
         db.query(Repo)
         .filter(Repo.id == repo_id, Repo.tenant_id == tenant)
@@ -263,6 +270,7 @@ def get_index_status(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """查询指定仓库某 commit 的索引状态，短 SHA 取最新匹配记录。"""
     repo = (
         db.query(Repo)
         .filter(Repo.id == repo_id, Repo.tenant_id == tenant)

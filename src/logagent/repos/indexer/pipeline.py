@@ -81,10 +81,12 @@ class EmbeddingTimeout(RuntimeError):
 
 
 def index_job_id(repo_id: str, commit: str) -> str:
+    """生成索引任务幂等 ID（同仓库同 commit 只保留一个任务）。"""
     return f"index:{repo_id}:{commit}"
 
 
 def _repo_ref(repo: Repo) -> RepoRef:
+    """把仓库 ORM 行转换为连接器/索引器使用的 RepoRef。"""
     return RepoRef(
         id=repo.id,
         tenant_id=repo.tenant_id,
@@ -98,12 +100,14 @@ def _repo_ref(repo: Repo) -> RepoRef:
 
 
 def _utc(value: datetime | None) -> datetime:
+    """统一时间时区；None 视为最小时间，保证排序键可比较。"""
     if value is None:
         return datetime.min.replace(tzinfo=UTC)
     return ensure_utc(value)
 
 
 def _secret_variants(credential_env: str | None) -> list[str]:
+    """取凭据环境变量值并生成多种编码形式，用于错误信息脱敏。"""
     if not credential_env:
         return []
     token = os.environ.get(credential_env)
@@ -229,6 +233,7 @@ class RepoIndexer:
         repo_id: str,
         full_sha: str,
     ) -> RepoCommit:
+        """按完整 SHA 或已有短 SHA 前缀找到索引记录，否则新建 pending 记录。"""
         rows = (
             db.query(RepoCommit)
             .filter(
@@ -271,6 +276,7 @@ class RepoIndexer:
         exc: Exception,
         secret_variants: list[str],
     ) -> None:
+        """回滚后把仓库 commit 标记为 failed，错误信息脱敏截断并清零统计。"""
         db.rollback()
         target_commit = full_sha or requested_commit
         rows = (
@@ -318,6 +324,7 @@ class RepoIndexer:
     def _embed_chunks(
         self, chunk_rows: list[CodeChunk], *, deadline: float
     ) -> list[list[float]]:
+        """分批为代码块生成（脱敏后的）向量，并校验数量/维度/有限值。"""
         if self._embedder is None or not chunk_rows:
             return []
         started = self._monotonic()
@@ -361,6 +368,7 @@ class RepoIndexer:
         deadline: float,
         secret_variants: list[str],
     ) -> tuple[list[CodeSymbol], list[CodeChunk], int]:
+        """遍历 commit 文件（按 path_prefix 过滤）提取符号与切块，返回统计。"""
         entries = connector.list_tree(repo_ref, full_sha)[:MAX_TREE_FILES]
         symbol_rows: list[CodeSymbol] = []
         chunk_rows: list[CodeChunk] = []
@@ -440,6 +448,7 @@ class RepoIndexer:
         repo_id: str,
         commit: str,
     ) -> RepoCommit:
+        """索引一个 commit：解析 SHA、采集切块、可选向量化、替换旧数据并清理历史。"""
         repo = (
             db.query(Repo)
             .filter(Repo.id == repo_id, Repo.tenant_id == tenant_id)

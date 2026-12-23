@@ -35,6 +35,7 @@ class StacktraceRegistry:
             self.register(parser)
 
     def register(self, parser: StacktraceParser) -> None:
+        """注册解析器；同一语言重复注册时报错。"""
         if any(
             existing.language == parser.language
             for existing in self._parsers
@@ -45,6 +46,7 @@ class StacktraceRegistry:
         self._parsers.append(parser)
 
     def parse(self, text: str, *, max_frames: int = 20) -> list[StackFrame]:
+        """依次尝试所有解析器，取帧数最多的结果并截断 raw 与帧数上限。"""
         if max_frames < 1 or not text or not text.strip():
             return []
         best: list[StackFrame] = []
@@ -62,6 +64,7 @@ class StacktraceRegistry:
 
 
 def default_registry() -> StacktraceRegistry:
+    """创建内置 8 种语言解析器的默认注册表。"""
     return StacktraceRegistry(
         [
             JavaParser(),
@@ -77,6 +80,7 @@ def default_registry() -> StacktraceRegistry:
 
 
 def parse_stacktrace(text: str, *, max_frames: int = 20) -> list[StackFrame]:
+    """用默认注册表解析堆栈文本并限制最多返回的帧数。"""
     return default_registry().parse(text, max_frames=max_frames)
 
 

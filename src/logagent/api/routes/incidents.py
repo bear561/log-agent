@@ -3,7 +3,7 @@
 @File    : src/logagent/api/routes/incidents.py
 @Time    : 2026-12-13
 @Author  : Xiong Jie
-@Desc    : 事故 API：列表、详情、确认、关闭与重开
+@Desc    : 事故 API：列表、详情、状态流转、重新分析、人工复核与反馈
 """
 
 from __future__ import annotations
@@ -52,12 +52,14 @@ router = APIRouter(
 
 
 async def actor_name(x_actor: str | None = Header(default=None)) -> str:
+    """从 X-Actor 请求头读取操作人，缺省记为 api。"""
     return x_actor or "api"
 
 
 def _get_incident(
     db: Session, incident_id: str, tenant: str
 ) -> Incident:
+    """按租户读取事故，跨租户或不存在统一返回 404。"""
     incident = (
         db.query(Incident)
         .filter(Incident.id == incident_id, Incident.tenant_id == tenant)
@@ -69,6 +71,7 @@ def _get_incident(
 
 
 def _serialize(incident: Incident) -> dict[str, Any]:
+    """把事故 ORM 行序列化为 API 响应字典（不含报告）。"""
     return {
         "id": incident.id,
         "tenant_id": incident.tenant_id,
@@ -96,6 +99,7 @@ def _serialize(incident: Incident) -> dict[str, Any]:
 def _evidence(
     db: Session, incident_id: str, tenant: str
 ) -> list[dict[str, Any]]:
+    """查询事故关联的证据行并转成响应字典。"""
     rows = (
         db.query(IncidentEvidence)
         .filter(
@@ -126,6 +130,7 @@ def list_incidents(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """按状态、服务与最近时间过滤事故，按 last_seen_at 倒序返回。"""
     query = db.query(Incident).filter(Incident.tenant_id == tenant)
     if status:
         query = query.filter(Incident.status == status)
@@ -148,6 +153,7 @@ def get_incident(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """返回事故详情，并附带已落库的根因报告与证据列表。"""
     incident = _get_incident(db, incident_id, tenant)
     data = _serialize(incident)
     data["report"] = incident.report
@@ -164,6 +170,7 @@ async def _apply_transition(
     actor: str,
     ip: str | None,
 ) -> dict[str, Any]:
+    """执行状态翻译、指标与审计记录，并生成状态变更通知任务。"""
     incident = _get_incident(db, incident_id, tenant)
     now = utcnow()
     try:
@@ -223,6 +230,7 @@ async def acknowledge_incident(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """将事故标记为已确认并通知相关人。"""
     return await _apply_transition(
         db,
         incident_id=incident_id,
@@ -241,6 +249,7 @@ async def close_incident(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """关闭事故并记录解决耗时指标。"""
     return await _apply_transition(
         db,
         incident_id=incident_id,
@@ -259,6 +268,7 @@ async def reopen_incident(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """重新打开已关闭事故，计入重开指标。"""
     return await _apply_transition(
         db,
         incident_id=incident_id,
@@ -282,6 +292,7 @@ async def analyze_incident_endpoint(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """手动触发事故重新分析：推进到 analyzing 并入队任务。"""
     incident = _get_incident(db, incident_id, tenant)
     status = IncidentStatus(incident.status)
     if status is IncidentStatus.CLOSED:
@@ -336,6 +347,7 @@ async def review_incident_endpoint(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """提交人工复核结论，并以新 job_id 恢复被 interrupt 的分析图。"""
     incident = _get_incident(db, incident_id, tenant)
     if IncidentStatus(incident.status) is not IncidentStatus.ANALYZING:
         raise HTTPException(
@@ -386,6 +398,7 @@ class FeedbackRequest(BaseModel):
 
 
 def _serialize_feedback(row: IncidentFeedback) -> dict[str, Any]:
+    """把反馈 ORM 行转成响应字典。"""
     return {
         "id": row.id,
         "incident_id": row.incident_id,
@@ -405,6 +418,7 @@ async def submit_incident_feedback(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """记录报告质量反馈，并同步写入/更新案例记忆库。"""
     incident = _get_incident(db, incident_id, tenant)
     if not incident.report:
         raise HTTPException(
@@ -455,6 +469,7 @@ def list_incident_feedback(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """按时间倒序列出某事故的全部反馈。"""
     incident = _get_incident(db, incident_id, tenant)
     rows = (
         db.query(IncidentFeedback)

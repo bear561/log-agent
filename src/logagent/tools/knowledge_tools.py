@@ -30,6 +30,7 @@ class CaseSearchArgs(BaseModel):
 
 
 def _not_configured() -> ToolResult:
+    """知识服务未配置时的降级结果。"""
     return ToolResult(
         ok=True,
         degraded=True,
@@ -39,12 +40,14 @@ def _not_configured() -> ToolResult:
 
 
 def _display(text: str, limit: int = 300) -> str:
+    """压缩空白并截断文本，便于在工具输出中单行展示。"""
     return " ".join(text.split())[:limit]
 
 
 async def _runbook_search(
     args: RunbookSearchArgs, ctx: ToolContext
 ) -> ToolResult:
+    """检索租户 runbook 片段并生成 KNOWLEDGE 证据；失败时降级返回。"""
     if ctx.knowledge is None:
         return _not_configured()
     try:
@@ -94,6 +97,7 @@ async def _runbook_search(
 async def _case_search(
     args: CaseSearchArgs, ctx: ToolContext
 ) -> ToolResult:
+    """检索历史事故案例并生成 KNOWLEDGE 证据；失败时降级返回。"""
     if ctx.knowledge is None:
         return _not_configured()
     try:
@@ -145,6 +149,7 @@ async def _case_search(
 
 
 def build_knowledge_tools() -> list[Tool]:
+    """构造知识工具集（runbook 与历史案例检索），全部只读。"""
     return [
         Tool(
             name="runbook_search",

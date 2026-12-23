@@ -22,6 +22,7 @@ class JavaParser(StacktraceParser):
     language = "java"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 Java 堆栈行（package.Class.method(File.java:line)）。"""
         frames: list[StackFrame] = []
         for line in text.splitlines():
             if "Caused by:" in line:

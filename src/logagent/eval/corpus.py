@@ -28,6 +28,7 @@ class CorpusRepo:
 
     @property
     def url(self) -> str:
+        """本地仓库的 file:// URL，供目录同步与连接器使用。"""
         return self.repo_dir.as_uri()
 
 
@@ -231,12 +232,14 @@ _REPO_SPECS: list[dict[str, object]] = [
 
 
 def _git_env() -> dict[str, str]:
+    """返回禁用 git 交互提示的子进程环境。"""
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
 
 def _git(
     repo_dir: Path, *args: str, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
+    """在指定目录执行 git 命令，失败时抛出带 stderr 摘要的 RuntimeError。"""
     result = subprocess.run(
         ["git", *args],
         cwd=repo_dir,
@@ -254,6 +257,7 @@ def _git(
 
 
 def _build_repo(repo_dir: Path, files: dict[str, str]) -> str:
+    """初始化本地 git 仓库，写入语料文件并提交两次固定时间戳的 commit。"""
     repo_dir.mkdir(parents=True)
     _git(repo_dir, "init", "-q", "-b", "main")
     _git(repo_dir, "config", "user.email", "smoke@example.com")
@@ -301,6 +305,7 @@ def _build_repo(repo_dir: Path, files: dict[str, str]) -> str:
 
 
 def build_corpus(base_dir: Path) -> list[CorpusRepo]:
+    """在临时目录生成全部评测仓库并返回对应元信息列表。"""
     base_dir.mkdir(parents=True, exist_ok=True)
     repos: list[CorpusRepo] = []
     for index, spec in enumerate(_REPO_SPECS):

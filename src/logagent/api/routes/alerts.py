@@ -68,6 +68,7 @@ async def ingest_alert(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """校验大小、限流与签名，归一化入库后异步投递通知与自动分析任务。"""
     settings = get_settings()
     if _declared_too_large(
         request.headers.get("content-length"),

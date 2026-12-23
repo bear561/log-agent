@@ -68,14 +68,17 @@ class SourceTestRequest(BaseModel):
 
 
 async def actor_name(x_actor: str | None = Header(default=None)) -> str:
+    """从 X-Actor 请求头读取操作人，缺省记为 api。"""
     return x_actor or "api"
 
 
 def _client_ip(request: Request) -> str | None:
+    """取客户端 IP 供审计记录使用。"""
     return request.client.host if request.client else None
 
 
 def _checked_tenant(tenant: str) -> str:
+    """校验租户 ID 合法性，非法时转为 400。"""
     try:
         return validate_tenant_id(tenant)
     except CatalogAdminError as exc:
@@ -83,6 +86,7 @@ def _checked_tenant(tenant: str) -> str:
 
 
 def _serialize_source(row: LogSourceConfig) -> dict[str, Any]:
+    """序列化日志源配置，并对敏感字段做脱敏。"""
     return {
         "id": row.id,
         "name": row.name,
@@ -103,6 +107,7 @@ def _serialize_source(row: LogSourceConfig) -> dict[str, Any]:
 async def _registered_sources(
     rows: list[LogSourceConfig],
 ) -> list[dict[str, Any]]:
+    """试构建环境变量 + 数据库配置合并后的源列表，标注每个源来源并关闭连接。"""
     settings = get_settings()
     env_registry = build_registry(settings, source_configs=[])
     env_names = {source.name for source in env_registry.all()}
@@ -126,6 +131,7 @@ async def _registered_sources(
 def _get_source_row(
     db: Session, tenant: str, source_id: str
 ) -> LogSourceConfig:
+    """按租户读取日志源配置，不存在时返回 404。"""
     row = (
         db.query(LogSourceConfig)
         .filter(
@@ -146,6 +152,7 @@ async def _validated_config(
     *,
     existing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """校验并规范化日志源配置，再试构建一次以确认可用。"""
     try:
         normalized = validate_source_config(kind, raw, existing=existing)
     except (SourceConfigError, ValueError) as exc:
@@ -163,6 +170,7 @@ async def list_admin_sources(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """列出当前租户的日志源配置，并附带合并环境中已注册的源能力。"""
     checked = _checked_tenant(tenant)
     rows = (
         db.query(LogSourceConfig)
@@ -185,6 +193,7 @@ async def create_admin_source(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """新建租户级日志源配置：校验名称、查重、规范化配置并记审计。"""
     checked = _checked_tenant(tenant)
     try:
         validate_source_name(payload.name)
@@ -239,6 +248,7 @@ async def update_admin_source(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """更新日志源配置；同类型保留旧值供敏感字段留空时回填，并检查重名。"""
     checked = _checked_tenant(tenant)
     row = _get_source_row(db, checked, source_id)
     try:
@@ -295,6 +305,7 @@ def delete_admin_source(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """删除日志源配置并记录审计。"""
     checked = _checked_tenant(tenant)
     row = _get_source_row(db, checked, source_id)
     name = row.name
@@ -319,6 +330,7 @@ async def test_admin_source(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """用提交的配置做一次连通性健康检查；提供 id 时可复用已存配置的回填。"""
     checked = _checked_tenant(tenant)
     existing: dict[str, Any] | None = None
     if payload.id:
@@ -359,6 +371,7 @@ def list_admin_services(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """列出当前租户启用中的服务目录条目。"""
     checked = _checked_tenant(tenant)
     rows = (
         db.query(Service)
@@ -388,6 +401,7 @@ def save_admin_service(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """写入服务 YAML 并同步目录；同步失败时回滚文件与数据库。"""
     checked = _checked_tenant(tenant)
     try:
         validate_service_name(name)
@@ -455,6 +469,7 @@ def delete_admin_service(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """删除服务 YAML 并同步目录；文件不存在返回 404，同步失败时恢复文件。"""
     checked = _checked_tenant(tenant)
     try:
         validate_service_name(name)
@@ -511,6 +526,7 @@ def delete_admin_service(
 
 
 def _serialize_commit(row: RepoCommit) -> dict[str, Any]:
+    """序列化仓库某次 commit 的索引统计与时间。"""
     return {
         "commit": row.commit,
         "status": row.status,
@@ -533,6 +549,7 @@ def list_admin_repos(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """列出仓库及其最近 10 条索引记录，按更新时间和 commit 倒序。"""
     checked = _checked_tenant(tenant)
     repos = (
         db.query(Repo)

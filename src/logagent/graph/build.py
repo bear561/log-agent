@@ -31,7 +31,8 @@ from logagent.llm.base import LLMError
 #
 #   START -> plan
 #     ├─(并行)─> log_analyst ─┐
-#     │          code_analyst ┴─> merge_evidence
+#     │          code_analyst ├─> merge_evidence
+#     │          knowledge_analyst ┘
 #     │                              ├─chat──> synthesize ──> finalize -> END
 #     │                              └─alert─> generate_hypotheses
 #     │                                          └─> verify_hypotheses
@@ -124,6 +125,7 @@ def select_analysts_for_retry(
 
 
 def build_graph(deps: GraphDeps, checkpointer=None):
+    """装配并编译单张调查图；chat 走 synthesize，alert 走假设→验证→人工确认。"""
     graph = StateGraph(AgentState)
     graph.add_node("plan", make_plan_node(deps), retry_policy=_RETRY)
     graph.add_node(
@@ -160,6 +162,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         return ["log_analyst", "code_analyst", "knowledge_analyst"]
 
     def after_merge(state: AgentState) -> str:
+        """合并证据后按模式分流：chat 进入综合，alert 进入假设生成。"""
         if state["budget"].exhausted(deps.now()):
             return "finalize"
         if state.get("mode", "chat") == "chat":
@@ -167,6 +170,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         return "generate_hypotheses"
 
     def after_verify(state: AgentState) -> str | list[str]:
+        """决定验证后：预算/草稿缺失时收尾，否则按需回边补证或进入人工确认。"""
         if state["budget"].exhausted(deps.now()):
             return "finalize"
         if state.get("draft") is None:

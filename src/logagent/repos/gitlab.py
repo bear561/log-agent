@@ -29,9 +29,11 @@ class GitLabConnector(GenericGitConnector):
     api_base = "https://gitlab.com/api/v4"
 
     def capabilities(self) -> RepoCapabilities:
+        """GitLab 连接器额外支持 commit 关联 MR 元数据。"""
         return RepoCapabilities(hosted_meta=True)
 
     def hosted_meta(self, repo: RepoRef, commit: str) -> HostedMeta | None:
+        """调用 GitLab API 查询 commit 关联的 MR 列表；失败时返回 None 降级。"""
         try:
             token = self._resolve_token(repo)
         except RepoError:

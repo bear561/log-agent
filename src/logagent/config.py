@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     file_source_path: str | None = None
     fake_source_enabled: bool = True
 
-    # LLM（P1）：不设默认端点，对话/分析需显式配置
+    # LLM：不设默认端点，对话/分析需显式配置
     llm_protocol: Literal["openai", "anthropic"] = "openai"
     llm_base_url: str | None = None
     llm_api_key: str | None = None
@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     worker_max_jobs: int = 10
     worker_job_completion_wait_seconds: int = 30
 
-    # P2 告警闭环
+    # 告警闭环
     webhook_secret: str | None = None
     webhook_signature_tolerance_seconds: int = 300
     webhook_max_body_bytes: int = 1_048_576
@@ -88,7 +88,7 @@ class Settings(BaseSettings):
     notification_timeout_seconds: float = 10.0
     notification_max_attempts: int = 5
 
-    # P3a 代码情报
+    # 代码情报
     repo_cache_dir: str = "./data/repos"
     catalog_dir: str = "./catalog"
     code_index_keep_commits: int = 5
@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     code_search_max_limit: int = 10
     stacktrace_max_frames: int = 20
 
-    # P3b 向量检索 / RRF 混合检索 / 重排
+    # 向量检索 / RRF 混合检索 / 重排
     embedding_provider: Literal["none", "openai_compatible", "hash"] = "none"
     embedding_base_url: str | None = None
     embedding_api_key: str | None = None
@@ -114,18 +114,18 @@ class Settings(BaseSettings):
     code_search_rrf_k: int = 60
     code_search_candidate_limit: int = 50
 
-    # P4 代码感知 RCA
+    # 代码感知 RCA
     critic_max_rounds: int = 1
     human_review_severity: Literal[
         "never", "critical", "high", "warning"
     ] = "critical"
 
-    # P7a IM 机器人
+    # IM 机器人
     im_bot_secret: str | None = None
     im_reply_webhook_url: str | None = None
     im_reply_timeout_seconds: float = 10.0
 
-    # P7a 日志源扩展：Loki / ClickHouse（默认关闭）
+    # 日志源扩展：Loki / ClickHouse（默认关闭）
     loki_base_url: str | None = None
     loki_tenant_id: str | None = None
     loki_token: str | None = None
@@ -139,7 +139,7 @@ class Settings(BaseSettings):
     clickhouse_timeout_seconds: float = 10.0
     clickhouse_max_range_hours: int = 168
 
-    # P7b ES/OpenSearch 日志源（默认关闭）
+    # ES/OpenSearch 日志源（默认关闭）
     elasticsearch_url: str | None = None
     elasticsearch_index: str = "logs"
     elasticsearch_user: str | None = None
@@ -152,7 +152,7 @@ class Settings(BaseSettings):
     elasticsearch_level_field: str = "level"
     elasticsearch_message_field: str = "message"
 
-    # P7b 知识检索（Runbook / Case Memory）
+    # 知识检索（Runbook / Case Memory）
     runbook_dir: str = "./runbooks"
     knowledge_top_k: int = 5
     runbook_max_bytes: int = 262_144
@@ -163,9 +163,11 @@ class Settings(BaseSettings):
 
     @property
     def is_prod(self) -> bool:
+        """是否运行在生产环境。"""
         return self.environment == "prod"
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    """返回进程级缓存的配置单例；测试改环境变量后需调用 clear()。"""
     return Settings()

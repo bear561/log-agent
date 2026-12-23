@@ -58,6 +58,7 @@ class RunbookStore:
         )
 
     def _tenant_dir(self, tenant_id: str) -> Path | None:
+        """校验租户 ID 并返回其 runbook 目录；目录不存在或非法时返回 None。"""
         if not isinstance(tenant_id, str) or not _TENANT_RE.match(tenant_id):
             return None
         try:
@@ -71,6 +72,7 @@ class RunbookStore:
         return target
 
     def _tenant_dir_for_write(self, tenant_id: str) -> Path:
+        """校验租户 ID 并创建/返回租户目录，拒绝符号链接与路径逃逸。"""
         if not isinstance(tenant_id, str) or not _TENANT_RE.match(tenant_id):
             raise ValueError("invalid tenant")
         try:
@@ -87,6 +89,7 @@ class RunbookStore:
         return target
 
     def _document_path(self, directory: Path, name: str) -> Path:
+        """校验文件名并返回租户目录内的目标路径，拒绝符号链接与目录逃逸。"""
         validate_runbook_name(name)
         target = directory / name
         if target.is_symlink():
@@ -103,6 +106,7 @@ class RunbookStore:
     def _document(
         path: Path, *, content: str = ""
     ) -> RunbookDocument:
+        """用文件元信息构造 RunbookDocument。"""
         stat = path.stat()
         return RunbookDocument(
             name=path.name,
@@ -112,6 +116,7 @@ class RunbookStore:
         )
 
     def list_documents(self, tenant_id: str) -> list[RunbookDocument]:
+        """列出租户目录下合法的 .md 文件（不含正文）。"""
         directory = self._tenant_dir(tenant_id)
         if directory is None:
             return []
@@ -130,6 +135,7 @@ class RunbookStore:
     def read_document(
         self, tenant_id: str, name: str
     ) -> RunbookDocument:
+        """读取租户的单个 Runbook，不存在或非法路径时抛 FileNotFoundError/ValueError。"""
         directory = self._tenant_dir(tenant_id)
         if directory is None:
             raise FileNotFoundError(name)
@@ -150,6 +156,7 @@ class RunbookStore:
         *,
         max_bytes: int | None = None,
     ) -> tuple[RunbookDocument, bool]:
+        """原子写入 Runbook（临时文件 + fsync + rename），返回 (文档, 是否新建)。"""
         if not isinstance(content, str):
             raise ValueError("invalid runbook content")
         encoded = content.encode("utf-8")
@@ -184,6 +191,7 @@ class RunbookStore:
         return self._document(path, content=content), created
 
     def delete_document(self, tenant_id: str, name: str) -> None:
+        """删除租户的 Runbook，文件不存在时抛 FileNotFoundError。"""
         directory = self._tenant_dir(tenant_id)
         if directory is None:
             raise FileNotFoundError(name)
@@ -196,6 +204,7 @@ class RunbookStore:
             raise FileNotFoundError(name) from None
 
     def load_chunks(self, tenant_id: str) -> list[RunbookChunk]:
+        """读取并切分租户下全部 Runbook 为检索块。"""
         directory = self._tenant_dir(tenant_id)
         if directory is None:
             return []
@@ -220,6 +229,7 @@ class RunbookStore:
         service: str | None = None,
         limit: int = 5,
     ) -> list[RunbookHit]:
+        """按 query（附加服务名）给全部块打分，返回前 limit 条脱敏命中。"""
         stripped = query.strip() if isinstance(query, str) else ""
         if not stripped:
             return []

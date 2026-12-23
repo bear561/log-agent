@@ -44,22 +44,27 @@ class SymbolInfo(BaseModel):
 
 
 def _decode(data: bytes) -> str:
+    """以 UTF-8 解码字节并替换非法序列。"""
     return data.decode("utf-8", errors="replace")
 
 
 def _node_text(source_bytes: bytes, node: Any) -> str:
+    """取 tree-sitter 节点对应的源码文本。"""
     return _decode(source_bytes[node.start_byte : node.end_byte])
 
 
 def _collapse(text: str) -> str:
+    """把多行文本压缩为单空格分隔的字符串。"""
     return re.sub(r"\s+", " ", text).strip()
 
 
 def _line_span(node: Any) -> tuple[int, int]:
+    """返回节点覆盖的 1-based (起始行, 结束行)。"""
     return node.start_point[0] + 1, node.end_point[0] + 1
 
 
 def _field_text(source_bytes: bytes, node: Any, field: str) -> str | None:
+    """取节点指定字段的文本，缺失或为空返回 None。"""
     child = node.child_by_field_name(field)
     if child is None:
         return None
@@ -74,6 +79,7 @@ def _signature(
     body: Any | None = None,
     start_node: Any | None = None,
 ) -> str:
+    """从声明起点截取到函数体之前的签名文本并压缩截断。"""
     anchor = start_node or node
     body_node = body if body is not None else node.child_by_field_name("body")
     if body_node is not None and body_node.start_byte > anchor.start_byte:
@@ -84,6 +90,7 @@ def _signature(
 
 
 def _clean_comment(raw: str) -> str | None:
+    """去掉单行/块注释标记并返回清理后的文本，空注释返回 None。"""
     text = raw.strip()
     if text.startswith("///") or text.startswith("//!"):
         text = text[3:]
@@ -104,6 +111,7 @@ def _clean_comment(raw: str) -> str | None:
 def _preceding_doc(
     source_bytes: bytes, anchor: Any, *, max_chunks: int = 10
 ) -> str | None:
+    """收集节点前方连续注释（跳过属性注解）作为文档摘要。"""
     chunks: list[str] = []
     sibling = anchor.prev_named_sibling
     while (
@@ -131,6 +139,7 @@ def _preceding_doc(
 
 
 def _module_name(path: str, suffixes: tuple[str, ...]) -> str:
+    """把文件路径转为点分模块名，并去掉指定扩展名。"""
     normalized = path.replace("\\", "/")
     lowered = normalized.lower()
     for suffix in suffixes:
@@ -142,6 +151,7 @@ def _module_name(path: str, suffixes: tuple[str, ...]) -> str:
 
 
 def _python_string_content(raw: str) -> str | None:
+    """去除 Python 字符串前缀（r/b/f 等）与引号，返回 docstring 内容。"""
     text = raw.strip()
     text = re.sub(r"^[rRuUbBfF]{0,2}(?=[\"'])", "", text)
     for quote in ('"""', "'''"):
@@ -158,6 +168,7 @@ def _python_string_content(raw: str) -> str | None:
 
 
 def _python_doc(source_bytes: bytes, defn: Any) -> str | None:
+    """读取函数/类体首条字符串字面量作为 Python docstring。"""
     body = defn.child_by_field_name("body")
     if body is None:
         return None
@@ -194,6 +205,7 @@ def _append_symbol(
     body: Any | None = None,
     signature_start: Any | None = None,
 ) -> None:
+    """构造 SymbolInfo 并追加到列表（同时计算签名与行范围）。"""
     start_line, end_line = _line_span(anchor)
     if start_line < 1 or end_line < start_line:
         return
@@ -216,6 +228,7 @@ def _append_symbol(
 
 
 def _java_package(source_bytes: bytes, root: Any) -> str | None:
+    """从 Java AST 中提取 package 声明名。"""
     stack = [root]
     while stack:
         node = stack.pop()
@@ -228,6 +241,7 @@ def _java_package(source_bytes: bytes, root: Any) -> str | None:
 
 
 def _extract_java(source_bytes: bytes, tree: Any) -> list[SymbolInfo]:
+    """提取 Java 类/接口/方法/构造函数，符号名带 package 前缀。"""
     package = _java_package(source_bytes, tree.root_node)
     symbols: list[SymbolInfo] = []
 
@@ -293,6 +307,7 @@ def _extract_java(source_bytes: bytes, tree: Any) -> list[SymbolInfo]:
 def _extract_python(
     source_bytes: bytes, tree: Any, path: str
 ) -> list[SymbolInfo]:
+    """提取 Python 类/函数/方法（含 async），符号名带模块文件前缀。"""
     module = _module_name(path, _PYTHON_SUFFIXES)
     symbols: list[SymbolInfo] = []
 
@@ -349,6 +364,7 @@ def _extract_python(
 
 
 def _go_package(source_bytes: bytes, root: Any) -> str | None:
+    """从 Go AST 中提取 package 声明名。"""
     stack = [root]
     while stack:
         node = stack.pop()
@@ -363,6 +379,7 @@ def _go_package(source_bytes: bytes, root: Any) -> str | None:
 
 
 def _go_receiver_type(source_bytes: bytes, method_node: Any) -> str | None:
+    """提取 Go 方法接收者的类型名（去掉指针星号）。"""
     receiver = method_node.child_by_field_name("receiver")
     if receiver is None:
         return None
@@ -380,6 +397,7 @@ def _go_receiver_type(source_bytes: bytes, method_node: Any) -> str | None:
 
 
 def _extract_go(source_bytes: bytes, tree: Any) -> list[SymbolInfo]:
+    """提取 Go 函数、方法与结构体，符号名带 package 与接收者前缀。"""
     package = _go_package(source_bytes, tree.root_node)
     symbols: list[SymbolInfo] = []
 
@@ -449,6 +467,7 @@ def _extract_go(source_bytes: bytes, tree: Any) -> list[SymbolInfo]:
 
 
 def _js_comment_anchor(node: Any) -> Any:
+    """把 JS/TS 节点提升到外层 export/variable 声明，便于挂载前导注释。"""
     anchor = node
     wrapper_types = (
         "export_statement",
@@ -469,6 +488,7 @@ def _extract_js_ts(
     path: str,
     language: str,
 ) -> list[SymbolInfo]:
+    """提取 JS/TS 类、方法、函数与箭头函数赋值，符号名带模块文件前缀。"""
     module = _module_name(path, _JS_TS_SUFFIXES)
     symbols: list[SymbolInfo] = []
 
@@ -557,6 +577,7 @@ def _extract_js_ts(
 
 
 def _rust_type_name(source_bytes: bytes, type_node: Any | None) -> str | None:
+    """从 Rust 类型节点中提取类型名，用于拼装 impl 方法全名。"""
     if type_node is None:
         return None
     stack = [type_node]
@@ -573,6 +594,7 @@ def _rust_type_name(source_bytes: bytes, type_node: Any | None) -> str | None:
 def _extract_rust(
     source_bytes: bytes, tree: Any, path: str
 ) -> list[SymbolInfo]:
+    """提取 Rust 结构体/trait/函数与 impl 方法，符号名带模块文件前缀。"""
     module = _module_name(path, _RUST_SUFFIXES)
     symbols: list[SymbolInfo] = []
 
@@ -654,6 +676,7 @@ def _extract_rust(
 def _extract_csharp(
     source_bytes: bytes, tree: Any, path: str
 ) -> list[SymbolInfo]:
+    """提取 C# 类/接口/结构体/方法/构造函数，符号名带模块文件前缀。"""
     module = _module_name(path, _CSHARP_SUFFIXES)
     symbols: list[SymbolInfo] = []
 
@@ -765,6 +788,7 @@ def _extract_csharp(
 def _extract_php(
     source_bytes: bytes, tree: Any, path: str
 ) -> list[SymbolInfo]:
+    """提取 PHP 类/接口/trait/方法/函数，符号名带模块文件前缀。"""
     module = _module_name(path, _PHP_SUFFIXES)
     symbols: list[SymbolInfo] = []
 
@@ -874,6 +898,7 @@ def _extract_php(
 
 
 def _ruby_body(node: Any) -> Any | None:
+    """取 Ruby 类/模块/方法定义体的节点。"""
     body = node.child_by_field_name("body")
     if body is not None:
         return body
@@ -884,6 +909,7 @@ def _ruby_body(node: Any) -> Any | None:
 
 
 def _ruby_doc_anchor(node: Any) -> Any:
+    """当节点位于 body_statement 首个位置时向上提升，使前导注释挂到正确位置。"""
     anchor = node
     while (
         anchor.parent is not None
@@ -897,6 +923,7 @@ def _ruby_doc_anchor(node: Any) -> Any:
 def _extract_ruby(
     source_bytes: bytes, tree: Any, path: str
 ) -> list[SymbolInfo]:
+    """提取 Ruby 模块/类/方法与单例方法，符号名带模块文件前缀。"""
     module = _module_name(path, _RUBY_SUFFIXES)
     symbols: list[SymbolInfo] = []
 

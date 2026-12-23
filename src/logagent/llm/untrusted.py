@@ -24,6 +24,7 @@ def escape_untrusted_tags(text: str) -> str:
 
 
 def wrap_untrusted(content: str, tag: str) -> str:
+    """把内容转义后包进指定 `<tag>...</tag>` 不可信数据块，供提示词安全拼接。"""
     return f"<{tag}>\n{escape_untrusted_tags(content)}\n</{tag}>"
 
 

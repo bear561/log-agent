@@ -35,6 +35,7 @@ class ServiceNotFound(LookupError):
 def get_service_entry(
     db: Session, *, tenant_id: str, service: str
 ) -> ServiceEntry | None:
+    """读取租户 active 服务的目录条目；不存在或数据损坏返回 None。"""
     row = (
         db.query(Service)
         .filter(
@@ -117,6 +118,7 @@ def catalog_source_router(
     """构造日志源路由回调：服务声明了 log_sources 时只返回声明源，否则 None。"""
 
     def route(tenant_id: str, service: str) -> list[str] | None:
+        """返回服务声明的 log_sources；未声明时返回 None 表示不限制。"""
         with session_scope_factory() as session:
             entry = get_service_entry(
                 session, tenant_id=tenant_id, service=service

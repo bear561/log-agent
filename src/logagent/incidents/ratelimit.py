@@ -28,6 +28,7 @@ class TokenBucket:
         self._last = clock()
 
     def allow(self, *, now: float | None = None) -> bool:
+        """按经过时间补充令牌，有余额则消耗 1 个并放行。"""
         current = self._clock() if now is None else now
         elapsed = max(0.0, current - self._last)
         self._tokens = min(self._capacity, self._tokens + elapsed * self._refill)
@@ -39,7 +40,7 @@ class TokenBucket:
 
 
 class TenantRateLimiter:
-    """每个租户一个桶；P2 为单进程实现。"""
+    """按租户懒加载令牌桶；当前为单进程内存实现，多实例间不共享配额。"""
 
     def __init__(
         self,
@@ -53,6 +54,7 @@ class TenantRateLimiter:
         self._buckets: dict[str, TokenBucket] = {}
 
     def allow(self, tenant_id: str) -> bool:
+        """取（或创建）租户令牌桶并尝试放行一次请求。"""
         bucket = self._buckets.get(tenant_id)
         if bucket is None:
             bucket = TokenBucket(self._capacity, self._refill, self._clock)

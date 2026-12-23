@@ -27,6 +27,7 @@ logger = structlog.get_logger(__name__)
 
 
 def _load_tenant_source_configs(tenant_id: str) -> list[Any]:
+    """读取租户启用中的日志源配置；数据库不可用时降级为空列表。"""
     try:
         from logagent.storage.db import session_scope
         from logagent.storage.models import LogSourceConfig
@@ -57,6 +58,7 @@ def build_registry(
     tenant_id: str | None = None,
     source_configs: Iterable[Any] | None = None,
 ) -> SourceRegistry:
+    """合并环境变量与租户数据库配置构建日志源注册表，同名环境变量优先。"""
     sources: list[LogSource] = []
     if settings.fake_source_enabled:
         sources.append(FakeSource())

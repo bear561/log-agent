@@ -38,6 +38,7 @@ class WebhookChannel(NotificationChannel):
         self._owns_client = client is None
 
     async def send(self, message: NotificationMessage) -> None:
+        """POST 通知 JSON；配置 secret 时附加时间戳与 HMAC 签名头。"""
         body = json.dumps(
             message.model_dump(mode="json"),
             ensure_ascii=False,

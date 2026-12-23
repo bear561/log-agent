@@ -116,6 +116,7 @@ def to_anthropic_messages(
 
 
 def to_anthropic_tools(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
+    """把内部工具定义转为 Anthropic Tools API 格式。"""
     return [
         {"name": tool.name, "description": tool.description, "input_schema": tool.parameters}
         for tool in tools
@@ -153,6 +154,7 @@ class AnthropicClient(LLMClient):
         max_tokens: int = 16000,
         json_mode: bool = False,
     ) -> LLMResponse:
+        """调用 Anthropic Messages API（必要时启用 adaptive thinking 与拒答回退）。"""
         system, converted = to_anthropic_messages(messages)
         kwargs: dict[str, Any] = {
             "model": self.model,

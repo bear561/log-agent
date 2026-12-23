@@ -44,6 +44,7 @@ class RepoEntry(BaseModel):
     @field_validator("project")
     @classmethod
     def _strip_project(cls, value: str) -> str:
+        """去除 project 前后空白并拒绝空值。"""
         stripped = value.strip()
         if not stripped:
             raise ValueError("project 不能为空")
@@ -52,6 +53,7 @@ class RepoEntry(BaseModel):
     @field_validator("credential_env")
     @classmethod
     def _validate_credential_env(cls, value: str | None) -> str | None:
+        """校验 credential_env 为合法的环境变量名（大写字母/数字/下划线）。"""
         if value is None:
             return None
         if not CREDENTIAL_ENV_PATTERN.match(value):
@@ -59,6 +61,7 @@ class RepoEntry(BaseModel):
         return value
 
     def resolved_url(self) -> str:
+        """返回显式 url，或根据 provider 推导 GitHub/GitLab 仓库地址。"""
         if self.url and self.url.strip():
             candidate = self.url.strip()
             if not candidate.startswith(_ALLOWED_URL_PREFIXES):
@@ -104,6 +107,7 @@ class ServiceEntry(BaseModel):
     def _validate_env_keys(
         cls, value: dict[str, DeployEntry]
     ) -> dict[str, DeployEntry]:
+        """校验 deploys 字典的键（环境名）符合命名规则。"""
         for env in value:
             if not ENV_NAME_PATTERN.match(env):
                 raise ValueError(f"非法部署环境名 '{env}'")

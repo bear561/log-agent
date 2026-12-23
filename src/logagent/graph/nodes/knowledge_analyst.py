@@ -18,9 +18,11 @@ from logagent.tools.base import ToolContext
 
 
 def make_knowledge_analyst_node(deps: GraphDeps):
+    """创建知识取证节点（闭包绑定运行时依赖）。"""
     async def knowledge_analyst_node(
         state: AgentState,
     ) -> dict[str, Any]:
+        """知识取证入口：未配置知识服务时直接跳过，不调用 LLM。"""
         if deps.knowledge is None:
             emit(
                 {

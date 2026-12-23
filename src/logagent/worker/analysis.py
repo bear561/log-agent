@@ -45,6 +45,7 @@ logger = structlog.get_logger(__name__)
 
 
 def _router_model(router: ModelRouter) -> str | None:
+    """尽力读取 strong 档模型名写入报告，异常时降级为 None。"""
     try:
         return router.model_for("strong") or None
     except Exception:
@@ -52,6 +53,7 @@ def _router_model(router: ModelRouter) -> str | None:
 
 
 def _mark_analyzing(tenant_id: str, incident_id: str) -> Any | None:
+    """把事故推进到 analyzing 并记审计；不存在/已关闭时返回 None。"""
     with session_scope() as session:
         incident = (
             session.query(Incident)
@@ -90,6 +92,7 @@ async def _execute_graph(
     state: Any | None = None,
     resume: dict[str, Any] | None = None,
 ) -> Any | None:
+    """按初始状态或人工确认 Command 执行图；返回最终状态快照。"""
     deps = GraphDeps(
         router=router,
         sources=build_registry(
@@ -126,6 +129,7 @@ def _persist_snapshot(
     *,
     router: ModelRouter,
 ) -> None:
+    """把图快照中的报告（或中断/降级时的确定性报告）落库并推进事故状态。"""
     values = snapshot.values or {}
     interrupted = bool(getattr(snapshot, "interrupts", ()))
     report = values.get("report")

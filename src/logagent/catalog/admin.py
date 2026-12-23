@@ -26,6 +26,7 @@ class CatalogAdminError(ValueError):
 
 
 def validate_tenant_id(tenant_id: str) -> str:
+    """校验租户 ID 仅含安全字符且不是 . / ..。"""
     if (
         not isinstance(tenant_id, str)
         or not _TENANT_RE.match(tenant_id)
@@ -36,6 +37,7 @@ def validate_tenant_id(tenant_id: str) -> str:
 
 
 def validate_service_name(name: str) -> str:
+    """校验服务名称符合目录模型约定的格式。"""
     if not isinstance(name, str) or not SERVICE_NAME_PATTERN.match(name):
         raise CatalogAdminError("invalid service name")
     return name
@@ -44,6 +46,7 @@ def validate_service_name(name: str) -> str:
 def _tenant_dir(
     catalog_dir: str | Path, tenant_id: str, *, create: bool
 ) -> Path | None:
+    """解析租户目录路径，创建可选、拒绝符号链接与目录逃逸；不存在返回 None。"""
     validate_tenant_id(tenant_id)
     root = Path(catalog_dir)
     if create:
@@ -67,6 +70,7 @@ def _tenant_dir(
 def find_service_file(
     catalog_dir: str | Path, tenant_id: str, service: str
 ) -> Path | None:
+    """在租户目录的 YAML 文件中按 service 字段查找对应文件。"""
     validate_service_name(service)
     directory = _tenant_dir(catalog_dir, tenant_id, create=False)
     if directory is None:
@@ -88,6 +92,7 @@ def find_service_file(
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
+    """以临时文件 + fsync + rename 方式原子写入文本文件。"""
     temp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(

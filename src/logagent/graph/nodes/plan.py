@@ -21,7 +21,7 @@ from logagent.prompts import load_prompt
 
 
 def _clamp_plan(plan: InvestigationPlan, deps: GraphDeps) -> InvestigationPlan:
-    # 把模型给出的时间窗收敛到允许范围内
+    """把模型给出的时间窗、服务与关键词收敛到允许范围内。"""
     now = deps.now()
     max_window = timedelta(hours=deps.settings.max_query_hours)
     end = min(plan.end, now)
@@ -39,7 +39,7 @@ def _clamp_plan(plan: InvestigationPlan, deps: GraphDeps) -> InvestigationPlan:
 
 
 def _fallback_plan(state: AgentState, deps: GraphDeps) -> InvestigationPlan:
-    # 规划失败时退回默认时间窗
+    """规划失败时退回最近 1 小时的默认时间窗计划。"""
     now = deps.now()
     alert = state.get("alert")
     service = state.get("service") or (
@@ -56,7 +56,9 @@ def _fallback_plan(state: AgentState, deps: GraphDeps) -> InvestigationPlan:
 
 
 def make_plan_node(deps: GraphDeps):
+    """创建规划节点（闭包绑定运行时依赖）。"""
     async def plan_node(state: AgentState) -> dict[str, Any]:
+        """用 cheap 档模型生成结构化调查计划，解析失败重试一次后降级为默认计划。"""
         budget = state["budget"]
         if reason := budget.exhausted(deps.now()):
             budget.flag(reason)

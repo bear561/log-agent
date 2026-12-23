@@ -32,6 +32,7 @@ class CatalogSyncService:
         self._catalog_dir = Path(catalog_dir) if catalog_dir is not None else None
 
     def sync(self, db: Session, *, tenant_id: str) -> SyncReport:
+        """全量同步租户目录：upsert 服务/仓库，YAML 中消失的服务软停用。"""
         catalog_dir = self._catalog_dir or Path(get_settings().catalog_dir)
         entries = load_catalog_dir(catalog_dir, tenant_id)
 

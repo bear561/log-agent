@@ -59,6 +59,7 @@ class VectorType(TypeDecorator):
         return dialect.type_descriptor(Text())
 
     def process_bind_param(self, value: list[float] | None, dialect):
+        """写入向量：Postgres 转 pgvector 字面量，其余方言存 JSON 数组文本。"""
         if value is None:
             return None
         if dialect.name == "postgresql":
@@ -66,6 +67,7 @@ class VectorType(TypeDecorator):
         return json.dumps([float(item) for item in value])
 
     def process_result_value(self, value: object, dialect):
+        """从数据库读回向量并解析为 float 列表，兼容 pgvector/JSON 文本格式。"""
         del dialect
         if value is None:
             return None

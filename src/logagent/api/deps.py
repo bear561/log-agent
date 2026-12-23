@@ -18,16 +18,17 @@ from logagent.sources import SourceRegistry, build_registry
 
 @lru_cache(maxsize=1)
 def get_registry() -> SourceRegistry:
+    """进程内缓存的日志源注册表（仅环境变量配置，不含租户动态配置）。"""
     return build_registry(get_settings())
 
 
 async def tenant_id(x_tenant_id: str | None = Header(default=None)) -> str:
-    """从请求中解析租户；后续由认证中间件加固。"""
+    """解析租户：优先使用 X-Tenant-Id，缺省回退到配置的默认租户。"""
     return x_tenant_id or get_settings().default_tenant
 
 
 async def require_api_token(authorization: str | None = Header(default=None)) -> None:
-    """静态 Bearer Token 校验；P2 将由 OIDC/JWT 替代。"""
+    """校验静态 Bearer Token；未配置 LOGAGENT_API_TOKEN 时不启用鉴权。"""
     expected = get_settings().api_token
     if not expected:
         return

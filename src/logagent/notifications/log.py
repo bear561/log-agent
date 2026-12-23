@@ -19,6 +19,7 @@ class LogChannel(NotificationChannel):
     name = "log"
 
     async def send(self, message: NotificationMessage) -> None:
+        """把通知内容写入结构化日志（开发环境与降级路径）。"""
         logger.info(
             "notification.sent",
             notification=message.model_dump(mode="json"),

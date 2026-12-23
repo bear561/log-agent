@@ -20,6 +20,7 @@ class GoParser(StacktraceParser):
     language = "go"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 Go panic 堆栈（函数(路径:行号) 两行结构）。"""
         lines = text.splitlines()
         frames: list[StackFrame] = []
         index = 0

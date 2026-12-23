@@ -49,14 +49,17 @@ class DeployUpdateRequest(BaseModel):
 
 
 async def actor_name(x_actor: str | None = Header(default=None)) -> str:
+    """从 X-Actor 请求头读取操作人，缺省记为 api。"""
     return x_actor or "api"
 
 
 def _client_ip(request: Request) -> str | None:
+    """取客户端 IP 供审计记录使用。"""
     return request.client.host if request.client else None
 
 
 def _serialize_service(row: Service) -> dict[str, Any]:
+    """序列化服务条目；数据库中条目损坏时返回最小占位结构。"""
     try:
         entry = ServiceEntry.model_validate(row.entry)
         payload = entry.model_dump(mode="json")
@@ -78,6 +81,7 @@ def list_services(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """列出服务目录条目，默认过滤已停用服务。"""
     query = db.query(Service).filter(Service.tenant_id == tenant)
     if not include_inactive:
         query = query.filter(Service.is_active.is_(True))
@@ -92,6 +96,7 @@ def sync_catalog(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """从 YAML 目录同步服务与仓库到数据库，并记录审计。"""
     settings = get_settings()
     service = CatalogSyncService(settings.catalog_dir)
     try:
@@ -129,6 +134,7 @@ def update_deploy(
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """更新指定服务在某个环境的部署 commit，并记录前后变化审计。"""
     before = get_service_entry(db, tenant_id=tenant, service=name)
     if before is None:
         raise HTTPException(status_code=404, detail="service not found")

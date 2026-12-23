@@ -41,6 +41,7 @@ _WEB_CONSOLE_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 
 
 def create_app() -> FastAPI:
+    """创建 FastAPI 应用：配置日志、挂载路由与指标/控制台静态资源。"""
     settings = get_settings()
     configure_logging(settings.log_level, json_output=settings.log_json)
 
@@ -53,6 +54,7 @@ def create_app() -> FastAPI:
     # 记录请求量与延迟；异常路径也按 500 计入
     @app.middleware("http")
     async def record_http_metrics(request: Request, call_next) -> Response:
+        """按路由记录 HTTP 请求计数与耗时；未捕获异常记为 500 后继续抛出。"""
         started = time.perf_counter()
         try:
             response = await call_next(request)
@@ -90,6 +92,7 @@ def create_app() -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     async def index() -> dict[str, str]:
+        """根路径返回服务基本信息与控制台/文档入口。"""
         return {
             "name": settings.app_name,
             "version": __version__,

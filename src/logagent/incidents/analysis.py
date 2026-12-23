@@ -21,6 +21,7 @@ from logagent.utils.time import ensure_utc, utcnow
 
 
 def alert_from_incident(incident: Incident) -> AlertPayload:
+    """由已落库事故还原告警负载，供分析图作为输入使用。"""
     return AlertPayload(
         source=incident.source or "incident",
         name=incident.alert_name or incident.title,
@@ -37,6 +38,7 @@ def alert_from_incident(incident: Incident) -> AlertPayload:
 def build_alert_state(
     incident: Incident, *, budget: BudgetState
 ) -> AgentState:
+    """构造 alert 模式分析的初始图状态，thread_id 固定为 incident:<id>。"""
     starts = ensure_utc(incident.window_start)
     return {
         "run_id": f"incident:{incident.id}",

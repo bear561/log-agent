@@ -34,6 +34,7 @@ from logagent.llm.base import (
 
 
 def to_openai_messages(messages: Sequence[ChatMessage]) -> list[dict[str, Any]]:
+    """把内部消息模型转为 OpenAI Chat Completions 消息格式。"""
     converted: list[dict[str, Any]] = []
     for message in messages:
         if message.role == "tool":
@@ -63,6 +64,7 @@ def to_openai_messages(messages: Sequence[ChatMessage]) -> list[dict[str, Any]]:
 
 
 def to_openai_tools(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
+    """把内部工具定义转为 OpenAI function calling 格式。"""
     return [
         {
             "type": "function",
@@ -105,6 +107,7 @@ class OpenAICompatClient(LLMClient):
         max_tokens: int = 16000,
         json_mode: bool = False,
     ) -> LLMResponse:
+        """调用 chat.completions 并归一化文本、工具调用与用量；错误映射为 LLMError 子类。"""
         kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": to_openai_messages(messages),

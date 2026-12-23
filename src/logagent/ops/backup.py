@@ -3,7 +3,7 @@
 @File    : src/logagent/ops/backup.py
 @Time    : 2026-12-20
 @Author  : Xiong Jie
-@Desc    : P6 Postgres 备份/恢复：pg_dump/pg_restore 封装、sha256 校验、轮转与密码脱敏
+@Desc    : Postgres 备份/恢复：pg_dump/pg_restore 封装、sha256 校验、轮转与密码脱敏
 """
 
 from __future__ import annotations
@@ -75,6 +75,7 @@ def parse_pg_dsn(dsn: str) -> dict[str, str]:
 def build_pg_env(
     dsn: str, base_env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
+    """基于进程环境构造 PG* 环境变量，清除外部 PGPASSWORD 后写入 DSN 参数。"""
     env = dict(os.environ if base_env is None else base_env)
     env.pop("PGPASSWORD", None)
     env.update(parse_pg_dsn(dsn))
@@ -82,6 +83,7 @@ def build_pg_env(
 
 
 def _scrub(text: str, env: Mapping[str, str]) -> str:
+    """把错误输出中的数据库密码替换为 ***。"""
     password = env.get("PGPASSWORD")
     if password:
         text = text.replace(password, "***")
@@ -91,6 +93,7 @@ def _scrub(text: str, env: Mapping[str, str]) -> str:
 def _run(
     args: Sequence[str], *, env: dict[str, str], runner: Runner
 ) -> subprocess.CompletedProcess[str]:
+    """以给定环境运行外部命令；启动失败转为 BackupError。"""
     try:
         return runner(
             list(args),
@@ -108,6 +111,7 @@ def _run(
 
 
 def _sha256_file(path: Path) -> str:
+    """流式计算文件 SHA-256 十六进制摘要。"""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -116,6 +120,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def prune_backups(backup_dir: Path, keep: int) -> list[str]:
+    """只保留最新 keep 份备份及其 .sha256 校验文件，返回被删除文件名。"""
     keep_count = max(1, int(keep))
     dumps = sorted(
         backup_dir.glob("logagent-*.dump"), key=lambda item: item.name
@@ -131,6 +136,7 @@ def prune_backups(backup_dir: Path, keep: int) -> list[str]:
 
 
 def verify_backup_file(path: str | Path) -> str:
+    """校验备份文件存在、非空且与旁路 .sha256 一致，返回 SHA-256。"""
     target = Path(path)
     if not target.is_file():
         raise BackupError(f"backup file not found: {target.name}")
@@ -155,6 +161,7 @@ def backup_database(
     now: datetime | None = None,
     runner: Runner | None = None,
 ) -> BackupResult:
+    """用 pg_dump 生成 custom 格式备份，写入校验文件并按保留数轮转。"""
     env = build_pg_env(dsn)
     directory = Path(backup_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -206,6 +213,7 @@ def restore_database(
     verify_only: bool = False,
     runner: Runner | None = None,
 ) -> RestoreResult:
+    """先校验备份文件完整性；verify_only 为真只校验，否则用 pg_restore 恢复。"""
     env = build_pg_env(dsn)
     target = Path(dump_path)
     digest = verify_backup_file(target)

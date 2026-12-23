@@ -75,6 +75,7 @@ def _psycopg_dsn(database_url: str) -> str:
 
 @asynccontextmanager
 async def make_checkpointer(settings: Settings) -> AsyncIterator:
+    """按配置产出内存或 Postgres 检查点存储器；Postgres 模式会先建表。"""
     serde = build_serializer()
     if settings.checkpointer == "memory":
         yield MemorySaver(serde=serde)

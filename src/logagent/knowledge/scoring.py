@@ -19,6 +19,7 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 
 def tokens(text: str) -> set[str]:
+    """分词：英文/数字按词，中文按单字（1 字）或二元组切分。"""
     lowered = (text or "").lower()
     result = set(_ASCII_TOKEN_RE.findall(lowered))
     for sequence in _CJK_RE.findall(lowered):
@@ -33,6 +34,7 @@ def tokens(text: str) -> set[str]:
 def _vector_scores(
     query: str, texts: list[str], embedder: EmbeddingProvider
 ) -> list[float] | None:
+    """尝试用 embedding 余弦打分；向量异常或不匹配时返回 None 触发词项回退。"""
     try:
         query_vectors = embedder.embed([query])
         if len(query_vectors) != 1:
@@ -64,6 +66,7 @@ def score_texts(
     texts: list[str],
     embedder: EmbeddingProvider | None,
 ) -> list[float]:
+    """对文本列表打分：优先向量相似度，回退为查询词项覆盖率（0~1）。"""
     if not texts:
         return []
     if embedder is not None:

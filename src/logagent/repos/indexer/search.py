@@ -43,6 +43,7 @@ ScopeEntry = tuple[str, str, str]  # (repo_id, full_commit, env)
 
 
 def _env_priority(env: str) -> tuple[int, str]:
+    """环境优先级排序键：prod 优先，其余按字典序。"""
     if env == "prod":
         return (0, "")
     return (1, env)
@@ -57,6 +58,7 @@ def _dedupe_key(
     *,
     collapse_commits: bool,
 ) -> tuple[str, ...]:
+    """构造去重键；collapse_commits 为真时跨 commit 合并同名符号。"""
     symbol_key = symbol or f"fallback:{start_line}"
     if collapse_commits:
         return (repo_id, path, symbol_key)
@@ -66,6 +68,7 @@ def _dedupe_key(
 def _deploy_scope(
     db: Session, tenant_id: str
 ) -> tuple[list[ScopeEntry], bool]:
+    """解析服务目录 deployments 对应的已索引 commit 范围，并返回是否存在部署声明。"""
     services = (
         db.query(Service)
         .filter(
@@ -80,6 +83,7 @@ def _deploy_scope(
     ready_cache: dict[str, list[RepoCommit]] = {}
 
     def ready_rows(repo_id: str) -> list[RepoCommit]:
+        """带缓存地查询某仓库 status=ready 的 commit 列表。"""
         cached = ready_cache.get(repo_id)
         if cached is None:
             cached = (
@@ -140,6 +144,7 @@ def resolve_deploy_scope(
 def _normalize_explicit_commit(
     db: Session, tenant_id: str, repo_id: str, commit: str
 ) -> str:
+    """把显式传入的完整/缩写 SHA 匹配为数据库里实际存储的 commit。"""
     target = commit.lower()
     rows = (
         db.query(RepoCommit)
@@ -225,6 +230,7 @@ def _resolve_scope(
 
 
 def _scope_filter(scope: list[ScopeEntry]):
+    """把 (repo_id, commit) 范围列表转换为 OR 形式的 SQL 过滤条件。"""
     return or_(
         *[
             and_(
@@ -237,6 +243,7 @@ def _scope_filter(scope: list[ScopeEntry]):
 
 
 def _scope_priority(scope: list[ScopeEntry]) -> dict[tuple[str, str], tuple[int, str]]:
+    """建立 (repo_id, commit) → 环境优先级映射，用于排序时优先部署环境。"""
     return {
         (repo_id, commit): _env_priority(env)
         for repo_id, commit, env in scope
@@ -251,6 +258,7 @@ def _validate_search_args(
     *,
     max_limit: int = MAX_SEARCH_LIMIT,
 ) -> tuple[str, int]:
+    """校验搜索参数并把 limit 收敛到允许上限，返回 (去空白查询, limit)。"""
     stripped = query.strip() if isinstance(query, str) else ""
     if not stripped:
         raise ValueError("query 不能为空")
@@ -268,6 +276,7 @@ def _dedupe_ranked(
     collapse_commits: bool,
     limit: int | None = None,
 ) -> list[tuple[CodeChunk, float]]:
+    """按环境优先级与得分排序，并按去重键保留最优命中（可限制数量）。"""
     priorities = _scope_priority(scope)
     ordered = sorted(
         rows,
@@ -312,6 +321,7 @@ class _BaseCodeSearch:
         language: str | None = None,
         limit: int = 10,
     ) -> CodeSearchResult:
+        """统一搜索入口：解析范围、执行子类排名并记录延迟。"""
         started = time.perf_counter()
         try:
             return self._search(
@@ -336,6 +346,7 @@ class _BaseCodeSearch:
         *,
         max_limit: int = MAX_SEARCH_LIMIT,
     ) -> tuple[str, int]:
+        """校验查询参数，委托通用参数校验函数。"""
         return _validate_search_args(
             query, repo_id, commit, limit, max_limit=max_limit
         )
@@ -349,6 +360,7 @@ class _BaseCodeSearch:
         *,
         top_k: int,
     ) -> list[tuple[CodeChunk, float]]:
+        """子类实现：按 FTS 召回并返回 (代码块, 分数) 列表。"""
         raise NotImplementedError
 
     def _result_from_ranked(
@@ -361,6 +373,7 @@ class _BaseCodeSearch:
         degraded: bool = False,
         reason: str | None = None,
     ) -> CodeSearchResult:
+        """把排序结果去重截断并转换为对外 CodeSearchResult。"""
         deduped = _dedupe_ranked(
             rows,
             scope=scope,
@@ -385,6 +398,7 @@ class _BaseCodeSearch:
         *,
         top_k: int | None = None,
     ) -> CodeSearchResult:
+        """在给定范围内检索并返回结果；默认多召回 5 倍候选再截断。"""
         effective_top_k = (
             top_k if top_k is not None else min(limit * 5, 100)
         )
@@ -412,6 +426,7 @@ class _BaseCodeSearch:
         language: str | None,
         limit: int,
     ) -> CodeSearchResult:
+        """完整执行一次 FTS 检索：校验参数、解析范围、返回结果或降级结果。"""
         stripped, clamped = self._validate(
             query, repo_id, commit, limit
         )
@@ -438,6 +453,7 @@ class SqliteCodeSearch(_BaseCodeSearch):
 
     @staticmethod
     def _tokens(query: str) -> list[str]:
+        """把查询拆成去重的小写字母数字词元（最多 10 个）。"""
         tokens: list[str] = []
         seen: set[str] = set()
         for token in _TOKEN_RE.findall(query.lower()):
@@ -451,6 +467,7 @@ class SqliteCodeSearch(_BaseCodeSearch):
 
     @staticmethod
     def _escape_like(token: str) -> str:
+        """转义 SQL LIKE 通配符，保证词元按字面量匹配。"""
         return (
             token.replace("\\", "\\\\")
             .replace("%", "\\%")
@@ -466,6 +483,7 @@ class SqliteCodeSearch(_BaseCodeSearch):
         *,
         top_k: int,
     ) -> list[tuple[CodeChunk, float]]:
+        """SQLite 回退实现：所有词元 LIKE 过滤 + 归一化词频打分。"""
         tokens = self._tokens(query)
         if not tokens:
             return []
@@ -517,6 +535,7 @@ class PostgresCodeSearch(_BaseCodeSearch):
         *,
         top_k: int,
     ) -> list[tuple[CodeChunk, float]]:
+        """Postgres 实现：使用 content_tsv 的 plainto_tsquery 匹配与 ts_rank 排序。"""
         q_param: Any = bindparam("q", query)
         match_expr = text(
             "code_chunks.content_tsv @@ plainto_tsquery('simple', :q)"
@@ -542,6 +561,7 @@ class PostgresCodeSearch(_BaseCodeSearch):
 
 
 def _to_hit(row: CodeChunk, score: float) -> ChunkHit:
+    """把代码块 ORM 行与得分转换为对外命中对象。"""
     return ChunkHit(
         id=row.id,
         repo_id=row.repo_id,
@@ -579,6 +599,7 @@ def build_code_search(
     embedder: EmbeddingProvider | None = None,
     reranker: Reranker | None = None,
 ) -> CodeSearch:
+    """按数据库方言构建 FTS 检索器；配置了 embedder 时升级为混合检索。"""
     from logagent.config import get_settings
 
     resolved_settings = settings if settings is not None else get_settings()

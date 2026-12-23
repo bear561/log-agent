@@ -26,6 +26,7 @@ router = APIRouter(
 
 
 def _serialize(entry: AuditLog) -> dict[str, Any]:
+    """序列化审计日志行。"""
     return {
         "id": entry.id,
         "actor": entry.actor,
@@ -49,6 +50,7 @@ def list_audit(
     tenant: str = Depends(tenant_id),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """按动作、资源类型/ID 与时间区间过滤审计日志，时间倒序返回。"""
     query = db.query(AuditLog).filter(AuditLog.tenant_id == tenant)
     if action:
         query = query.filter(AuditLog.action == action)

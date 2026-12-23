@@ -98,6 +98,7 @@ class LLMClient(ABC):
         max_tokens: int = 16000,
         json_mode: bool = False,
     ) -> LLMResponse:
+        """执行一次模型补全；各协议适配器实现具体调用与错误映射。"""
         raise NotImplementedError
 
     async def aclose(self) -> None:

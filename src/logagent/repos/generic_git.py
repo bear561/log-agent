@@ -68,11 +68,13 @@ class GenericGitConnector(RepoConnector):
         )
 
     def capabilities(self) -> RepoCapabilities:
+        """通用 git 连接器不提供托管平台 PR/项目元数据。"""
         return RepoCapabilities(hosted_meta=False)
 
     # ---- 路径、锁与进程执行 ----
 
     def _cache_path(self, repo: RepoRef) -> Path:
+        """计算 bare 缓存路径，并校验租户/仓库 ID 防止路径穿越。"""
         base = Path(self._settings.repo_cache_dir).resolve()
         for value, label in ((repo.tenant_id, "tenant_id"), (repo.id, "repo id")):
             if not value or "/" in value or "\\" in value or ".." in value:
@@ -83,6 +85,7 @@ class GenericGitConnector(RepoConnector):
         return cache
 
     def _lock_for(self, cache: Path) -> threading.Lock:
+        """为每个 bare 缓存路径懒创建进程内互斥锁，串行化 clone/fetch。"""
         key = str(cache)
         with _cache_locks_guard:
             lock = _cache_locks.get(key)
@@ -92,6 +95,7 @@ class GenericGitConnector(RepoConnector):
             return lock
 
     def _resolve_token(self, repo: RepoRef | None) -> str | None:
+        """从环境变量读取仓库访问 token；声明了凭据变量但缺失时抛错。"""
         if repo is None or not repo.credential_env:
             return None
         token = os.environ.get(repo.credential_env)
@@ -102,6 +106,7 @@ class GenericGitConnector(RepoConnector):
         return token
 
     def _env_for(self, token: str | None) -> dict[str, str]:
+        """构造 git 子进程环境：禁用交互提示并通过配置头注入 Bearer/Basic 凭据。"""
         env = dict(os.environ)
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["LC_ALL"] = "C"
@@ -119,6 +124,7 @@ class GenericGitConnector(RepoConnector):
         repo: RepoRef | None = None,
         cwd: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        """执行 git 命令；非零退出抛 GitCommandError，错误信息会先脱敏 token。"""
         token = self._resolve_token(repo)
         secrets = scrub_token_variants(token) if token else []
         cmd = ["git", "--no-optional-locks", *args]
@@ -148,6 +154,7 @@ class GenericGitConnector(RepoConnector):
 
     @staticmethod
     def _validate_commit(commit: str) -> str:
+        """校验 commit 引用格式（4~40 位十六进制）并转小写。"""
         if not _COMMIT_RE.match(commit):
             raise ValueError(f"非法 commit 引用: {commit!r}")
         return commit.lower()
@@ -155,6 +162,7 @@ class GenericGitConnector(RepoConnector):
     def _ensure_from_cache(
         self, cache: Path, repo: RepoRef, commit: str
     ) -> None:
+        """确保本地 bare 缓存包含目标 commit；缺失时按需 clone、fetch 指定 SHA 或全部 refs。"""
         if not cache.exists():
             cache.parent.mkdir(parents=True, exist_ok=True)
             self._git(
@@ -198,6 +206,7 @@ class GenericGitConnector(RepoConnector):
             raise CommitNotFound(commit)
 
     def _cat_file_exists(self, cache: Path, repo: RepoRef, commit: str) -> bool:
+        """用 git cat-file -e 判断 commit 对象是否已存在于缓存。"""
         try:
             self._git(
                 [
@@ -214,6 +223,7 @@ class GenericGitConnector(RepoConnector):
             return False
 
     def ensure_commit(self, repo: RepoRef, commit: str) -> Path:
+        """保证目标 commit 已在本地缓存中，并返回缓存目录路径。"""
         normalized = self._validate_commit(commit)
         cache = self._cache_path(repo)
         lock = self._lock_for(cache)
@@ -222,6 +232,7 @@ class GenericGitConnector(RepoConnector):
         return cache
 
     def _resolved(self, repo: RepoRef, commit: str) -> tuple[Path, str]:
+        """解析 commit 为完整 40 位 SHA，返回 (缓存路径, 完整 SHA)。"""
         normalized = self._validate_commit(commit)
         cache = self.ensure_commit(repo, normalized)
         proc = self._git(
@@ -240,6 +251,7 @@ class GenericGitConnector(RepoConnector):
         return cache, sha
 
     def resolve_commit(self, repo: RepoRef, commit: str) -> str:
+        """把短 SHA/引用解析为完整 40 位 commit SHA。"""
         return self._resolved(repo, commit)[1]
 
     # ---- 读取操作 ----
@@ -252,6 +264,7 @@ class GenericGitConnector(RepoConnector):
         start: int | None = None,
         end: int | None = None,
     ) -> str:
+        """读取指定 commit 下文件内容（可限定行范围），拒绝二进制文件。"""
         safe_path = validate_repo_path(path)
         start_line = 1 if start is None else start
         if start_line < 1:
@@ -289,6 +302,7 @@ class GenericGitConnector(RepoConnector):
         return "\n".join(lines[start_line - 1 : end_line])
 
     def list_tree(self, repo: RepoRef, commit: str) -> list[FileEntry]:
+        """列出 commit 下所有 blob 文件路径与大小（上限 5 万条，按路径排序）。"""
         cache, full_sha = self._resolved(repo, commit)
         proc = self._git(
             [
@@ -328,6 +342,7 @@ class GenericGitConnector(RepoConnector):
         until: datetime | None = None,
         paths: list[str] | None = None,
     ) -> list[CommitInfo]:
+        """查询 commit 时间窗/路径范围内的提交记录（最多 100 条）。"""
         cache, full_sha = self._resolved(repo, commit)
         args = [
             "--git-dir",
@@ -372,6 +387,7 @@ class GenericGitConnector(RepoConnector):
         return commits
 
     def diff(self, repo: RepoRef, old: str, new: str) -> list[FileDiff]:
+        """对比两个 commit 的文件变更类型与增删行数（不返回 patch，最多 200 条）。"""
         cache, old_sha = self._resolved(repo, old)
         _, new_sha = self._resolved(repo, new)
         name_proc = self._git(
@@ -479,6 +495,7 @@ class GenericGitConnector(RepoConnector):
         path: str,
         lines: tuple[int, int] | None = None,
     ) -> list[BlameLine]:
+        """按行范围解析 git blame --line-porcelain 输出为结构化 blame 行。"""
         safe_path = validate_repo_path(path)
         if lines is not None:
             start, end = lines
@@ -551,6 +568,7 @@ class GenericGitConnector(RepoConnector):
         path_prefix: str | None = None,
         limit: int = 50,
     ) -> list[GrepMatch]:
+        """在指定 commit 中用固定字符串全词检索，返回排序截断后的匹配行。"""
         if not pattern or "\x00" in pattern:
             raise ValueError("非法检索模式")
         cache, full_sha = self._resolved(repo, commit)

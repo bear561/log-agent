@@ -52,6 +52,7 @@ class ChatAnswer(BaseModel):
     missing_evidence: list[str] = Field(default_factory=list)
 
     def dangling_evidence_ids(self, known_ids: set[str]) -> list[str]:
+        """返回答案中引用了但不在已知证据集合内的悬空证据 ID。"""
         return [item for item in self.evidence_ids if item not in known_ids]
 
 

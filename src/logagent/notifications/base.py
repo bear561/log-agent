@@ -38,6 +38,7 @@ class NotificationChannel(ABC):
 
     @abstractmethod
     async def send(self, message: NotificationMessage) -> None:
+        """发送一条通知；失败应抛 NotificationError 以便重试。"""
         raise NotImplementedError
 
     async def aclose(self) -> None:

@@ -47,6 +47,7 @@ def parse_json_model(model: type[ModelT], text: str) -> ModelT:
 
 
 def render_evidence_catalog(evidence: list[Evidence], max_excerpt: int = 600) -> str:
+    """把证据列表渲染为带不可信内容包裹标记的目录文本，供模型引用。"""
     if not evidence:
         return "<evidence_catalog empty=\"true\" />"
     lines: list[str] = []
@@ -91,6 +92,7 @@ def analyst_shared_context(state: Any) -> dict[str, Any]:
 
 
 def sources_overview(registry) -> str:
+    """列出已注册日志源及其查询能力，供规划/日志分析提示词参考。"""
     lines: list[str] = []
     for source in registry.all():
         caps = source.capabilities()

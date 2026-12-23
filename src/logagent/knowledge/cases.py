@@ -32,6 +32,7 @@ class _Candidate:
 
 
 def _report_text(report: object) -> tuple[str, str]:
+    """从事故报告中抽取 (summary, 供检索的拼接文本)。"""
     if not isinstance(report, dict):
         return "", ""
     summary = str(report.get("summary") or "")
@@ -51,6 +52,7 @@ def _report_text(report: object) -> tuple[str, str]:
 
 
 def _curated_text(row: KnowledgeCase) -> str:
+    """把人工案例的摘要/根因/处置/评论拼成检索文本。"""
     pieces = [
         row.summary,
         row.root_cause,
@@ -70,6 +72,7 @@ def search_cases(
     limit: int = 5,
     embedder: EmbeddingProvider | None = None,
 ) -> list[CaseHit]:
+    """检索租户内相似历史事故：人工确认案例优先合并，避免与报告重复。"""
     del settings
     stripped = query.strip() if isinstance(query, str) else ""
     if not stripped:

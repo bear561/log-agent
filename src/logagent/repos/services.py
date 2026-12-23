@@ -47,6 +47,7 @@ class CodeServices:
     async def _default_enqueue(
         self, tenant_id: str, repo_id: str, commit: str
     ) -> None:
+        """默认实现：通过 Arq 投递 index_repo_commit 任务（同 commit 幂等）。"""
         from logagent.api.queue import enqueue_job
         from logagent.repos.indexer.pipeline import index_job_id
 
@@ -64,6 +65,7 @@ class CodeServices:
         await self.enqueue_index(tenant_id, repo_id, commit)
 
     def repo_ref(self, repo: Repo) -> RepoRef:
+        """把仓库 ORM 行转换为连接器与索引器使用的 RepoRef。"""
         return RepoRef(
             id=repo.id,
             tenant_id=repo.tenant_id,
@@ -86,6 +88,7 @@ def build_code_services(
     enqueue_index: IndexEnqueuer | None = None,
     connectors: RepoConnectorRegistry | None = None,
 ) -> CodeServices:
+    """构建代码情报服务容器；默认使用数据库 session_scope 与 Arq 入队。"""
     if session_scope_factory is None:
         from logagent.storage.db import session_scope
 

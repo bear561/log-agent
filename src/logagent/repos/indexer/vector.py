@@ -26,6 +26,7 @@ from logagent.storage.models import CodeChunk, CodeEmbedding
 def cosine_similarity(
     a: Sequence[float], b: Sequence[float]
 ) -> float:
+    """计算两个向量的余弦相似度；维度不一致或零向量返回 0.0。"""
     if not a or len(a) != len(b):
         return 0.0
     dot = 0.0
@@ -42,6 +43,7 @@ def cosine_similarity(
 
 
 def _vector_literal(vector: Sequence[float]) -> str:
+    """把浮点向量格式化为 pgvector 字面量 `[v1,v2,...]`。"""
     return "[" + ",".join(f"{float(item):.9g}" for item in vector) + "]"
 
 
@@ -78,6 +80,7 @@ class SqliteVectorSearch:
         language: str | None,
         limit: int,
     ) -> list[tuple[CodeChunk, float]]:
+        """在作用域内加载匹配模型的向量，用 Python 计算余弦并排序截断。"""
         if not scope or not query_vector or limit < 1:
             return []
         query = (
@@ -129,6 +132,7 @@ class PostgresVectorSearch:
         language: str | None,
         limit: int,
     ) -> list[tuple[CodeChunk, float]]:
+        """用 pgvector 余弦距离算子查询 Top-K 向量并补齐对应代码块。"""
         if not scope or not query_vector or limit < 1:
             return []
         params: dict[str, object] = {
@@ -186,6 +190,7 @@ class PostgresVectorSearch:
 
 
 def build_vector_search(db: Session) -> VectorSearcher:
+    """按数据库方言选择 pgvector 或 SQLite 内存向量检索实现。"""
     if db.get_bind().dialect.name == "postgresql":
         return PostgresVectorSearch(db)
     return SqliteVectorSearch(db)

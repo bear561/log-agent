@@ -42,6 +42,7 @@ app.add_typer(catalog_app, name="catalog")
 def _select_source(
     name: str, path: str | None, settings
 ) -> LogSource:
+    """按名称选择日志源：支持 fake/file 快捷方式及配置构建的远程源。"""
     if name == "fake":
         return FakeSource()
     if name == "file":
@@ -55,6 +56,7 @@ def _select_source(
 
 
 def _print_events(events: list[LogEvent]) -> None:
+    """以对齐表格输出日志事件摘要。"""
     if not events:
         typer.echo("没有匹配的日志")
         return
@@ -97,7 +99,7 @@ def search(
     limit: int = typer.Option(20, "--limit", min=1, max=500),
     as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
 ) -> None:
-    """查询日志（P0 支持 fake / file 源）。"""
+    """查询日志（支持 fake、file 及已配置的远程日志源）。"""
     settings = get_settings()
     log_source = _select_source(source, path, settings)
 
@@ -142,6 +144,7 @@ def sources() -> None:
     registry = build_registry(settings, tenant_id=settings.default_tenant)
 
     async def run() -> None:
+        """遍历已配置日志源并打印健康状态与能力。"""
         for log_source in registry.all():
             healthy = await log_source.health()
             capabilities = log_source.capabilities()
@@ -163,7 +166,7 @@ def chat(
     memory: bool = typer.Option(False, "--memory", help="用内存检查点（无需 Postgres）"),
     as_json: bool = typer.Option(False, "--json", help="输出最终结果 JSON"),
 ) -> None:
-    """对话式日志排查（P1）：本地直接执行 LangGraph，流式打印取证进度。"""
+    """对话式日志排查：本地直接执行 LangGraph，流式打印取证进度。"""
     # 延迟导入，保证 `logagent --help` 快速返回。
     from uuid import uuid4
 
@@ -194,6 +197,7 @@ def chat(
         settings = settings.model_copy(update={"checkpointer": "memory"})
 
     async def run() -> None:
+        """组装依赖并执行一次 chat 模式调查，按输出模式打印结果。"""
         router = ModelRouter(settings)
         deps = GraphDeps(
             router=router,
@@ -267,6 +271,7 @@ def chat(
 
 
 def _print_progress(event: dict) -> None:
+    """把图事件渲染为终端进度行（进度、计划、工具调用与结果）。"""
     kind = event.get("type")
     if kind == "progress":
         typer.echo(f"[{event.get('node')}] {event.get('detail')}")
@@ -298,7 +303,7 @@ def eval_gate(
     ),
     as_json: bool = typer.Option(False, "--json", help="输出完整报告 JSON"),
 ) -> None:
-    """运行 P5 离线评测门禁（检索/引用/groundedness/故障/注入）。"""
+    """运行离线评测门禁（检索/引用/groundedness/故障/注入）。"""
     from logagent.eval.runner import run_evaluation
 
     report = run_evaluation(dataset_path=dataset)

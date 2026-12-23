@@ -26,6 +26,7 @@ _KIND_ORDER = {
 
 
 def merge_evidence_items(items: list[Evidence]) -> list[Evidence]:
+    """按证据类型排序、按 (kind, locator) 去重，并重新编号为 ev-xxxx（上限 80 条）。"""
     indexed = list(enumerate(items))
     indexed.sort(
         key=lambda pair: (
@@ -49,7 +50,9 @@ def merge_evidence_items(items: list[Evidence]) -> list[Evidence]:
 
 
 def make_merge_evidence_node(deps: GraphDeps):
+    """创建证据合并节点（闭包绑定运行时依赖）。"""
     async def merge_evidence_node(state: AgentState) -> dict[str, Any]:
+        """汇总各分析员产出的 pending_evidence，合并后写入 state.evidence。"""
         pending = state.get("pending_evidence") or []
         merged = merge_evidence_items(pending)
         emit(

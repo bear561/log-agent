@@ -27,12 +27,14 @@ class RepoConnectorRegistry:
             self.register(connector)
 
     def register(self, connector: RepoConnector) -> None:
+        """注册连接器；重复的 provider 直接报错。"""
         provider = connector.provider
         if provider in self._connectors:
             raise ValueError(f"仓库连接器 '{provider}' 已注册")
         self._connectors[provider] = connector
 
     def get(self, provider: str) -> RepoConnector:
+        """按 provider 取连接器，未知 provider 时报错并列出可用项。"""
         connector = self._connectors.get(provider)
         if connector is None:
             available = ", ".join(sorted(self._connectors)) or "<空>"
@@ -42,13 +44,16 @@ class RepoConnectorRegistry:
         return connector
 
     def for_repo(self, repo: RepoRef) -> RepoConnector:
+        """按仓库声明的 provider 选择连接器。"""
         return self.get(repo.provider)
 
     def providers(self) -> list[str]:
+        """返回已注册的 provider 名称（排序）。"""
         return sorted(self._connectors)
 
 
 def build_connector_registry(settings: Settings) -> RepoConnectorRegistry:
+    """构建默认连接器注册表：generic / github / gitlab。"""
     return RepoConnectorRegistry(
         {
             "generic": GenericGitConnector(settings),

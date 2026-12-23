@@ -29,9 +29,11 @@ class GitHubConnector(GenericGitConnector):
     api_base = "https://api.github.com"
 
     def capabilities(self) -> RepoCapabilities:
+        """GitHub 连接器额外支持 commit 关联 PR 元数据。"""
         return RepoCapabilities(hosted_meta=True)
 
     def hosted_meta(self, repo: RepoRef, commit: str) -> HostedMeta | None:
+        """调用 GitHub API 查询 commit 关联的 PR 列表；失败时返回 None 降级。"""
         try:
             token = self._resolve_token(repo)
         except RepoError:

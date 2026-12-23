@@ -23,15 +23,18 @@ class NotificationRegistry:
         }
 
     def get(self, name: str) -> NotificationChannel:
+        """按名称取通知渠道，不存在时抛 KeyError。"""
         try:
             return self._channels[name]
         except KeyError:
             raise KeyError(f"unknown notification channel: {name}") from None
 
     def channels(self) -> list[NotificationChannel]:
+        """返回已注册的渠道列表。"""
         return list(self._channels.values())
 
     async def aclose(self) -> None:
+        """关闭所有渠道持有的资源。"""
         for channel in self._channels.values():
             await channel.aclose()
 

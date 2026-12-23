@@ -45,6 +45,7 @@ class KnowledgeServices:
         )
 
     def _limit(self, limit: int | None) -> int:
+        """解析并收敛返回条数上限：默认取配置值，范围 1~10。"""
         value = (
             limit
             if limit is not None
@@ -60,6 +61,7 @@ class KnowledgeServices:
         service: str | None = None,
         limit: int | None = None,
     ) -> list[RunbookHit]:
+        """检索租户 Runbook，返回按分数排序的片段命中。"""
         return self.runbook_store.search(
             tenant_id,
             query,
@@ -75,6 +77,7 @@ class KnowledgeServices:
         service: str | None = None,
         limit: int | None = None,
     ) -> list[CaseHit]:
+        """在独立会话中检索租户历史案例并返回相似事故。"""
         with self.session_scope() as session:
             return search_cases(
                 session,
@@ -93,6 +96,7 @@ def build_knowledge_services(
     session_scope_factory: SessionScopeFactory | None = None,
     embedder: EmbeddingProvider | None = None,
 ) -> KnowledgeServices:
+    """构建知识服务容器；默认使用数据库 session_scope 与配置的 embedder。"""
     if session_scope_factory is None:
         from logagent.storage.db import session_scope
 

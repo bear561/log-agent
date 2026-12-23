@@ -21,6 +21,7 @@ _BLOCK_PREFIX = re.compile(r"^block(?:\s*\([^)]*\))?\s+in\s+")
 
 
 def _clean_ruby_symbol(raw: str) -> str | None:
+    """去掉 Ruby 栈帧中的 block 前缀并把 ::、# 统一为点号。"""
     symbol = _BLOCK_PREFIX.sub("", raw.strip())
     symbol = symbol.replace("::", ".").replace("#", ".").strip()
     return symbol or None
@@ -30,6 +31,7 @@ class RubyParser(StacktraceParser):
     language = "ruby"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 Ruby 堆栈行（path:line:in `method'）。"""
         frames: list[StackFrame] = []
         for line in text.splitlines():
             match = _RUBY_FRAME.match(line)

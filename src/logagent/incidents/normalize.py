@@ -42,6 +42,7 @@ def _clean(value: Any, limit: int) -> str | None:
 
 
 def _string_map(value: Any, limit: int) -> dict[str, str]:
+    """把 dict 中的标量值清洗为脱敏后的字符串映射，非法项直接丢弃。"""
     if not isinstance(value, dict):
         return {}
     cleaned: dict[str, str] = {}
@@ -55,6 +56,7 @@ def _string_map(value: Any, limit: int) -> dict[str, str]:
 
 
 def _parse_alert_time(value: Any, now: datetime) -> datetime:
+    """解析告警时间；缺失或格式非法时退回当前时间。"""
     if isinstance(value, str) and value.strip():
         try:
             return parse_time(value, now=now)
@@ -66,6 +68,7 @@ def _parse_alert_time(value: Any, now: datetime) -> datetime:
 def _alert_from_item(
     item: dict[str, Any], *, source: str, default_status: Any, now: datetime
 ) -> AlertPayload:
+    """把单条原始告警映射为 AlertPayload，兼容 Alertmanager/Grafana/generic 字段。"""
     labels = _string_map(item.get("labels"), MAX_LABEL_CHARS)
     annotations = _string_map(item.get("annotations"), MAX_ANNOTATION_CHARS)
 
@@ -117,6 +120,7 @@ def _alert_from_item(
 def _extract_items(
     provider: str, payload: dict[str, Any], max_alerts: int
 ) -> list[dict[str, Any]]:
+    """校验并取出告警列表；generic 平台兼容单条对象负载。"""
     if provider == "generic" and "alerts" not in payload:
         items: Any = [payload]
     else:

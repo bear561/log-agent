@@ -14,6 +14,7 @@ import structlog
 
 
 def configure_logging(level: str = "INFO", *, json_output: bool = False) -> None:
+    """配置 structlog 输出级别与渲染器（JSON 或控制台彩色格式）。"""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     logging.basicConfig(format="%(message)s", level=numeric_level)
     renderer = (

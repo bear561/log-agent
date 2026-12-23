@@ -121,6 +121,7 @@ _MODEL_BY_KIND: dict[str, type[_StrictModel]] = {
 
 
 def _format_validation_errors(exc: ValidationError) -> str:
+    """格式化校验错误，故意不回显 input/input_value 以免泄露凭据。"""
     # 不包含 input/input_value，避免回显凭据
     parts: list[str] = []
     for error in exc.errors():
@@ -130,6 +131,7 @@ def _format_validation_errors(exc: ValidationError) -> str:
 
 
 def validate_source_name(name: str) -> str:
+    """校验日志源名称格式并拒绝保留名称。"""
     if not isinstance(name, str) or not SOURCE_NAME_RE.match(name):
         raise SourceConfigError("invalid source name")
     if name in RESERVED_SOURCE_NAMES:
@@ -232,6 +234,7 @@ def build_source(name: str, kind: str, config: dict[str, Any]) -> LogSource:
 
 
 async def aclose_source(source: LogSource) -> None:
+    """安全关闭日志源的 HTTP 客户端等资源，忽略关闭异常。"""
     closer = getattr(source, "aclose", None)
     if callable(closer):
         try:

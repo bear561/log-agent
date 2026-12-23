@@ -31,6 +31,7 @@ class DeployCheckReport(BaseModel):
 
 
 def _json_body(response: httpx.Response) -> dict[str, Any]:
+    """尝试解析响应 JSON，失败或非对象时返回空字典。"""
     try:
         payload = response.json()
     except ValueError:
@@ -41,6 +42,7 @@ def _json_body(response: httpx.Response) -> dict[str, Any]:
 def _get(
     client: httpx.Client, url: str
 ) -> tuple[httpx.Response | None, str | None]:
+    """执行 GET；网络/URL 异常时返回 (None, 异常类型名)。"""
     try:
         return client.get(url), None
     except (httpx.HTTPError, ValueError) as exc:
@@ -54,6 +56,7 @@ def run_deploy_check(
     timeout: float = 5.0,
     client: httpx.Client | None = None,
 ) -> DeployCheckReport:
+    """依次检查 /healthz、/readyz、/metrics 与可选版本接口，汇总是否全部通过。"""
     base = base_url.rstrip("/")
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout)

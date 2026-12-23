@@ -47,6 +47,7 @@ class IMReply(BaseModel):
 
 
 def _clean_optional(value: object, limit: int) -> str | None:
+    """清洗可选字符串字段：去空白、截断，空值返回 None。"""
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
@@ -109,6 +110,7 @@ def build_im_reply(
     error: str | None = None,
     status: str = "succeeded",
 ) -> IMReply:
+    """把运行结果组装为 IM 回复文本（成功带证据引用/置信度，失败给提示）。"""
     answer = output.get("answer") if isinstance(output, dict) else None
     if status == "succeeded" and isinstance(answer, str) and answer.strip():
         evidence_ids = (
@@ -159,6 +161,7 @@ async def send_im_reply(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> bool:
+    """将回复投递到出站 Webhook；未配置 URL 或请求失败返回 False。"""
     url = settings.im_reply_webhook_url
     if not url:
         return False
@@ -205,6 +208,7 @@ async def reply_to_im_if_requested(
     error: str | None,
     status: str,
 ) -> bool:
+    """仅当运行输入带有 im_reply 目标时构造并发送回复，返回是否发送成功。"""
     target = run_input.get("im_reply")
     if not isinstance(target, dict):
         return False

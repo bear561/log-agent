@@ -40,7 +40,9 @@ def _service_mapping_missing(
 
 
 def make_code_analyst_node(deps: GraphDeps):
+    """创建代码取证节点（闭包绑定运行时依赖）。"""
     async def code_analyst_node(state: AgentState) -> dict[str, Any]:
+        """代码取证入口：未配置代码情报或服务缺少仓库/部署映射时直接跳过。"""
         if deps.code is None:
             emit(
                 {

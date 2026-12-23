@@ -42,12 +42,14 @@ _COMMON_HOSTS = ("host", "hostname", "instance")
 
 
 def _validate_field(value: str) -> str:
+    """校验 Elasticsearch 字段名仅含合法字符，防止 DSL 注入。"""
     if not isinstance(value, str) or not _FIELD_RE.match(value):
         raise ValueError(f"invalid elasticsearch field: {value!r}")
     return value
 
 
 def _escape_wildcard(value: object) -> str:
+    """转义通配符查询中的 * ? 与控制字符，避免用户输入改变查询语义。"""
     text = str(value)
     return (
         text.replace("\\", "\\\\")
@@ -57,6 +59,7 @@ def _escape_wildcard(value: object) -> str:
 
 
 def _parse_timestamp(value: object) -> datetime:
+    """解析 ES 文档时间戳（秒/毫秒/ISO8601），无法解析时抛错。"""
     if isinstance(value, (int, float)):
         seconds = float(value)
         if seconds > 1e11:
@@ -74,6 +77,7 @@ def _parse_timestamp(value: object) -> datetime:
 
 
 def _first(source: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """按候选字段顺序取第一个非空值，兼容不同日志 schema 的字段别名。"""
     for key in keys:
         value = source.get(key)
         if value not in (None, ""):
@@ -128,6 +132,7 @@ class ElasticsearchSource(LogSource):
         self._owns_client = client is None
 
     def capabilities(self) -> SourceCapabilities:
+        """声明 ES 适配器支持检索、聚合与字段 schema。"""
         return SourceCapabilities(
             search=True,
             aggregate=True,
@@ -137,6 +142,7 @@ class ElasticsearchSource(LogSource):
         )
 
     def _headers(self) -> dict[str, str]:
+        """构造认证头：优先 ApiKey，其次 Basic 用户名密码。"""
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"ApiKey {self._api_key}"
@@ -148,6 +154,7 @@ class ElasticsearchSource(LogSource):
         return headers
 
     def _check_window(self, query: LogQuery) -> None:
+        """校验查询时间窗不超过该源配置的 max_range_hours 上限。"""
         span = (query.end - query.start).total_seconds()
         if span > self._max_range_hours * 3600:
             raise ValueError(
@@ -155,6 +162,7 @@ class ElasticsearchSource(LogSource):
             )
 
     def _filter_clause(self, flt: FieldFilter) -> dict[str, Any]:
+        """把单字段过滤条件翻译为 ES Query DSL 子句。"""
         field = _validate_field(flt.field)
         value = flt.value
         if flt.op is FieldOp.EQ:
@@ -193,6 +201,7 @@ class ElasticsearchSource(LogSource):
         return {"match_none": {}}
 
     def _build_query(self, query: LogQuery) -> dict[str, Any]:
+        """由内部 DSL 构造 bool.filter 查询（时间窗、服务、级别、过滤与关键词）。"""
         filters: list[dict[str, Any]] = [
             {
                 "range": {
@@ -229,6 +238,7 @@ class ElasticsearchSource(LogSource):
         return {"bool": {"filter": filters}}
 
     async def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        """向 _search 发送 JSON 请求并校验响应为对象。"""
         try:
             response = await self._client.post(
                 self._url, json=body, headers=self._headers()
@@ -250,6 +260,7 @@ class ElasticsearchSource(LogSource):
         return payload
 
     def _hit_to_event(self, hit: dict[str, Any]) -> LogEvent:
+        """把单条 ES hit 文档映射为 LogEvent，未识别字段放进 attrs。"""
         source = hit.get("_source")
         if not isinstance(source, dict):
             source = {}
@@ -312,6 +323,7 @@ class ElasticsearchSource(LogSource):
         )
 
     async def search(self, query: LogQuery) -> list[LogEvent]:
+        """校验时间窗后执行 _search 查询并归一化命中结果。"""
         self._check_window(query)
         body: dict[str, Any] = {
             "size": query.limit,
@@ -346,6 +358,7 @@ class ElasticsearchSource(LogSource):
     async def aggregate(
         self, query: LogQuery, group_by: list[str]
     ) -> list[Bucket]:
+        """使用 composite 聚合按 1~3 个字段分桶计数，按计数倒序返回。"""
         if not group_by or len(group_by) > 3:
             raise ValueError("group_by 需要 1~3 个字段")
         self._check_window(query)
@@ -389,6 +402,7 @@ class ElasticsearchSource(LogSource):
         return buckets
 
     async def fields(self, service: str | None = None) -> list[FieldInfo]:
+        """返回 ES 映射后固定暴露的字段清单。"""
         del service
         return [
             FieldInfo(name=self._timestamp_field, type="datetime"),
@@ -401,6 +415,7 @@ class ElasticsearchSource(LogSource):
         ]
 
     async def health(self) -> bool:
+        """访问集群 _cluster/health 判断 ES 是否可用。"""
         try:
             response = await self._client.get(
                 self._health_url, headers=self._headers()

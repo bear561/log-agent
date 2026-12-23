@@ -20,6 +20,7 @@ class StacktraceParser(ABC):
 
     @abstractmethod
     def parse(self, text: str) -> list[StackFrame]:
+        """从堆栈文本中提取栈帧提示；无法识别时返回空列表。"""
         raise NotImplementedError
 
 

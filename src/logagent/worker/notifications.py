@@ -41,6 +41,7 @@ async def deliver_notification(ctx: dict[str, Any], delivery_id: str) -> None:
 
 
 def _due_refs() -> list[tuple[str, int]]:
+    """扫描数据库中到期的待投递记录（供线程内调用）。"""
     with session_scope() as session:
         return list_due_delivery_refs(session, now=utcnow())
 

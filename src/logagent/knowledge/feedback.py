@@ -20,6 +20,7 @@ _VALID_RATINGS = ("correct", "partial", "wrong")
 
 
 def _report_fields(incident: Incident) -> tuple[str, str, str]:
+    """从事故报告抽取脱敏后的 (摘要, 根因, 处置动作) 文本。"""
     report: dict[str, Any] = (
         incident.report if isinstance(incident.report, dict) else {}
     )

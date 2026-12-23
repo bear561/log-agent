@@ -58,6 +58,7 @@ logger = structlog.get_logger(__name__)
 
 
 def _load_run(run_id: str) -> dict[str, Any] | None:
+    """读取 AgentRun 的租户、状态与输入，不存在返回 None。"""
     with session_scope() as session:
         run = session.get(AgentRun, run_id)
         if run is None:
@@ -70,6 +71,7 @@ def _load_run(run_id: str) -> dict[str, Any] | None:
 
 
 def _mark_running(run_id: str) -> None:
+    """把运行记录标记为 running 并写入开始时间。"""
     with session_scope() as session:
         run = session.get(AgentRun, run_id)
         if run is not None:
@@ -86,6 +88,7 @@ def _persist_result(
     tokens_out: int,
     error: str | None,
 ) -> None:
+    """持久化运行结果：状态、答案、证据、token 统计、模型与结束时间。"""
     with session_scope() as session:
         run = session.get(AgentRun, run_id)
         if run is None:
@@ -101,6 +104,7 @@ def _persist_result(
 
 
 def _input_state(run_id: str, run: dict[str, Any]) -> AgentState:
+    """把运行的输入负载转换为 chat 模式初始图状态。"""
     payload = run["input"]
     return {
         "run_id": run_id,
@@ -212,6 +216,7 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
 
 
 async def _on_worker_startup(ctx: dict[str, Any]) -> None:
+    """worker 启动时输出进程与并发配置日志。"""
     settings = get_settings()
     logger.info(
         "worker.startup",

@@ -26,12 +26,14 @@ _CONFIDENCE_ORDER = [Confidence.LOW, Confidence.MEDIUM, Confidence.HIGH]
 
 
 def _cap(confidence: Confidence, maximum: Confidence) -> Confidence:
+    """把置信度封顶到不超过给定上限。"""
     current = _CONFIDENCE_ORDER.index(confidence)
     ceiling = _CONFIDENCE_ORDER.index(maximum)
     return _CONFIDENCE_ORDER[min(current, ceiling)]
 
 
 def _model_name(router: Any) -> str | None:
+    """尽力读取 strong 档模型名写入报告；路由器不支持或被测试替身替代时返回 None。"""
     model_for = getattr(router, "model_for", None)
     if not callable(model_for):
         return None
@@ -179,7 +181,9 @@ def build_incident_report(
 
 
 def make_finalize_node(deps: GraphDeps):
+    """创建收尾节点（闭包绑定运行时依赖）。"""
     async def finalize_node(state: AgentState) -> dict[str, Any]:
+        """alert 模式输出确定性报告，chat 模式脱敏并校准置信度后输出答案。"""
         budget = state["budget"]
         if state.get("mode") == "alert":
             report = build_incident_report(

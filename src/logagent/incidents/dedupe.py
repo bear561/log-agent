@@ -50,6 +50,7 @@ class DedupeDecision:
 
 
 def higher_severity(a: str, b: str) -> str:
+    """返回两者中更严重的级别；未知级别按最低处理。"""
     return b if SEVERITY_RANK.get(b, 0) > SEVERITY_RANK.get(a, 0) else a
 
 

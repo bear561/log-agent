@@ -50,6 +50,7 @@ class EvalRouter:
 
     @staticmethod
     def classify(system: str) -> str:
+        """根据 system 提示词中的角色关键词识别当前节点名。"""
         for needle, node in _PROMPT_NODES:
             if needle in system:
                 return node
@@ -57,6 +58,7 @@ class EvalRouter:
 
     @staticmethod
     def _parse_context(text: str) -> dict[str, Any]:
+        """从用户消息中提取 JSON 上下文（兼容「排查上下文」前缀与证据目录后缀）。"""
         if text.startswith("排查上下文:\n"):
             rest = text[len("排查上下文:\n") :]
             marker = "\n\n证据目录:\n"
@@ -75,10 +77,12 @@ class EvalRouter:
 
     @staticmethod
     def _alert_context(context: dict[str, Any]) -> dict[str, Any]:
+        """取上下文中 dict 形式的 alert，缺失或类型不对返回空字典。"""
         alert = context.get("alert")
         return alert if isinstance(alert, dict) else {}
 
     def _service(self, context: dict[str, Any]) -> str:
+        """取上下文中的服务名，缺省回退 payment-api。"""
         alert = self._alert_context(context)
         return str(
             context.get("service")
@@ -87,6 +91,7 @@ class EvalRouter:
         )
 
     def _keywords(self, context: dict[str, Any]) -> list[str]:
+        """从告警 summary 中提取最多 4 个长度大于 2 的英文关键词。"""
         alert = self._alert_context(context)
         annotations = alert.get("annotations")
         summary = ""
@@ -102,9 +107,11 @@ class EvalRouter:
 
     @staticmethod
     def _tool_turn(messages: list[ChatMessage]) -> bool:
+        """消息历史里是否已包含工具返回（即已完成一轮工具调用）。"""
         return any(message.role == "tool" for message in messages)
 
     def _plan_response(self, context: dict[str, Any]) -> LLMResponse:
+        """生成合法 InvestigationPlan JSON（最近 2 小时、目标服务与关键词）。"""
         payload = {
             "objective": "eval 排查",
             "start": (self.now - timedelta(hours=2)).isoformat(),
@@ -121,6 +128,7 @@ class EvalRouter:
     def _tool_call(
         self, call_id: str, name: str, arguments: dict[str, Any]
     ) -> LLMResponse:
+        """构造带单个工具调用的确定性响应。"""
         return LLMResponse(
             tool_calls=[
                 ToolCall(id=call_id, name=name, arguments=arguments)
@@ -131,6 +139,7 @@ class EvalRouter:
     def _log_response(
         self, messages: list[ChatMessage], context: dict[str, Any]
     ) -> LLMResponse:
+        """首轮调用 log_search，已有工具结果后返回完成文本。"""
         if self._tool_turn(messages):
             return LLMResponse(
                 text="日志取证完成。", usage=Usage(tokens_in=20, tokens_out=10)
@@ -150,6 +159,7 @@ class EvalRouter:
     def _code_response(
         self, messages: list[ChatMessage], context: dict[str, Any]
     ) -> LLMResponse:
+        """有堆栈时调 resolve_stacktrace，否则调 code_search，已有结果后收尾。"""
         if self._tool_turn(messages):
             return LLMResponse(
                 text="代码取证完成。", usage=Usage(tokens_in=20, tokens_out=10)
@@ -173,6 +183,7 @@ class EvalRouter:
         )
 
     def _hypotheses_response(self, messages: list[ChatMessage]) -> LLMResponse:
+        """解析证据目录并生成引用前若干条 log/code 证据的根因草稿。"""
         user = messages[-1].content if messages else ""
         grouped: dict[str, list[str]] = {}
         for evidence_id, kind in _EVIDENCE_RE.findall(user):
@@ -222,6 +233,7 @@ class EvalRouter:
         )
 
     def _critic_response(self, messages: list[ChatMessage]) -> LLMResponse:
+        """对所有待审查假设返回 supported，且不要求补充证据。"""
         user = messages[-1].content if messages else ""
         marker = "待审查假设:\n"
         hypotheses: list[dict[str, Any]] = []
@@ -264,6 +276,7 @@ class EvalRouter:
         max_tokens: int = 16000,
         json_mode: bool = False,
     ) -> LLMResponse:
+        """按节点类型返回确定性响应；可按配置注入故障或整站不可用。"""
         del tier, tools, max_tokens, json_mode
         message_list = list(messages)
         node = self.classify(message_list[0].content if message_list else "")
@@ -288,10 +301,12 @@ class EvalRouter:
         return LLMResponse(text="{}", usage=Usage())
 
     def model_for(self, tier: str) -> str:
+        """评测模型路由：固定返回 eval-oracle 模型名。"""
         del tier
         return "eval-oracle"
 
     async def aclose(self) -> None:
+        """无外部连接需要关闭。"""
         return None
 
 

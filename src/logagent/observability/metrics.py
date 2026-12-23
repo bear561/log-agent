@@ -124,6 +124,7 @@ LLM_TOKENS = Counter(
 
 
 def prometheus_asgi_app():
+    """创建暴露 Prometheus 指标的 ASGI 应用（挂载到 /metrics）。"""
     return make_asgi_app()
 
 

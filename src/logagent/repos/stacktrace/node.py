@@ -23,6 +23,7 @@ class NodeParser(StacktraceParser):
     language = "node"
 
     def parse(self, text: str) -> list[StackFrame]:
+        """解析 Node.js 堆栈行（at func (/path/file.js:line:col)）。"""
         frames: list[StackFrame] = []
         for line in text.splitlines():
             match = _NODE_FRAME.match(line)

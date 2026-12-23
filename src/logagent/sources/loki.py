@@ -36,11 +36,13 @@ _RE2_META = re.compile(r"([\\.^$*+?()\[\]{}|])")
 
 
 def _regex_escape(value: str) -> str:
+    """转义 RE2 元字符，避免用户输入改变 LogQL 正则语义。"""
     # 仅转义 RE2 元字符；连字符在 [] 外无需转义且 RE2 不接受不必要转义
     return _RE2_META.sub(r"\\\1", value)
 
 
 def _quote_logql(value: str) -> str:
+    """转义 LogQL 双引号字符串中的反斜杠与引号。"""
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
@@ -79,6 +81,7 @@ class LokiSource(LogSource):
         self._owns_client = client is None
 
     def capabilities(self) -> SourceCapabilities:
+        """声明 Loki 适配器支持检索、聚合与字段 schema。"""
         return SourceCapabilities(
             search=True,
             aggregate=True,
@@ -88,6 +91,7 @@ class LokiSource(LogSource):
         )
 
     def _headers(self) -> dict[str, str]:
+        """构造请求头，按配置附加多租户 ID 与 Bearer Token。"""
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         if self._tenant_id:
             headers["X-Scope-OrgID"] = self._tenant_id
@@ -96,6 +100,7 @@ class LokiSource(LogSource):
         return headers
 
     def _check_window(self, query: LogQuery) -> None:
+        """校验查询时间窗不超过该源配置的 max_range_hours 上限。"""
         span = (query.end - query.start).total_seconds()
         if span > self._max_range_hours * 3600:
             raise ValueError(
@@ -128,6 +133,7 @@ class LokiSource(LogSource):
     async def _fetch_events(
         self, query: LogQuery, *, server_limit: int
     ) -> list[LogEvent]:
+        """调用 Loki query_range 拉取原始行并解析为事件列表。"""
         self._check_window(query)
         payload = {
             "query": self.build_logql(query),
@@ -155,6 +161,7 @@ class LokiSource(LogSource):
         return self._parse_body(body)
 
     def _parse_body(self, body: Any) -> list[LogEvent]:
+        """解析 query_range 响应中的 streams/values 结构为事件列表。"""
         if not isinstance(body, dict):
             raise RuntimeError("loki response malformed")
         data = body.get("data")
@@ -180,6 +187,7 @@ class LokiSource(LogSource):
     def _entry_to_event(
         self, labels: Mapping[str, Any], entry: Any
     ) -> LogEvent | None:
+        """把一条 Loki 日志（纳秒时间戳 + 文本行）归一化为 LogEvent。"""
         if not isinstance(entry, (list, tuple)) or len(entry) < 2:
             return None
         raw_ns, raw_line = entry[0], entry[1]
@@ -202,6 +210,7 @@ class LokiSource(LogSource):
                 parsed = loaded
 
         def pick(*keys: str) -> Any:
+            """按候选字段顺序从解析后的 JSON 行中取第一个非空值。"""
             for key in keys:
                 value = parsed.get(key)
                 if value not in (None, ""):
@@ -275,12 +284,14 @@ class LokiSource(LogSource):
     async def aggregate(
         self, query: LogQuery, group_by: list[str]
     ) -> list[Bucket]:
+        """拉取上限内事件后在本地按字段分组计数。"""
         events = await self._fetch_events(
             query, server_limit=_MAX_SERVER_LIMIT
         )
         return aggregate_events(events, query, group_by)
 
     async def fields(self, service: str | None = None) -> list[FieldInfo]:
+        """返回 Loki 映射后固定暴露的字段清单。"""
         del service
         return [
             FieldInfo(name="ts", type="datetime"),
@@ -293,6 +304,7 @@ class LokiSource(LogSource):
         ]
 
     async def health(self) -> bool:
+        """访问 /ready 判断 Loki 是否可用。"""
         try:
             response = await self._client.get(
                 self._ready_url, headers=self._headers()

@@ -59,6 +59,7 @@ class ToolContext:
         self._evidence_counter = 0
 
     def new_evidence_id(self) -> str:
+        """生成当前运行内递增的证据 ID（如 ev-0001 / code-0001）。"""
         self._evidence_counter += 1
         return f"{self.evidence_prefix}-{self._evidence_counter:04d}"
 
@@ -88,6 +89,7 @@ class Tool:
         self.spec = ToolSpec(name=name, description=description, parameters=parameters)
 
     async def execute(self, arguments: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """校验参数并执行工具；校验/执行异常均转为 ok=False 的结果。"""
         if self.args_model is not None:
             try:
                 args = self.args_model.model_validate(arguments)
@@ -121,6 +123,7 @@ class ToolRegistry:
     async def execute(
         self, name: str, arguments: dict[str, Any], ctx: ToolContext
     ) -> ToolResult:
+        """按名称查找工具并执行；未知工具返回可用工具列表。"""
         tool = self._tools.get(name)
         if tool is None:
             available = ", ".join(self.names())

@@ -34,18 +34,22 @@ class RunbookWriteRequest(BaseModel):
 
 
 async def actor_name(x_actor: str | None = Header(default=None)) -> str:
+    """从 X-Actor 请求头读取操作人，缺省记为 api。"""
     return x_actor or "api"
 
 
 def _client_ip(request: Request) -> str | None:
+    """取客户端 IP 供审计记录使用。"""
     return request.client.host if request.client else None
 
 
 def get_runbook_store() -> RunbookStore:
+    """FastAPI 依赖：按当前配置创建 RunbookStore。"""
     return RunbookStore(get_settings())
 
 
 def _serialize_meta(document: RunbookDocument) -> dict[str, Any]:
+    """序列化 Runbook 元信息（名称、大小、修改时间）。"""
     return {
         "name": document.name,
         "size_bytes": document.size_bytes,
@@ -58,6 +62,7 @@ def list_runbooks(
     tenant: str = Depends(tenant_id),
     store: RunbookStore = Depends(get_runbook_store),
 ) -> dict[str, Any]:
+    """列出当前租户的全部 Runbook 元信息（不含正文）。"""
     try:
         documents = store.list_documents(tenant)
     except ValueError as exc:
@@ -74,6 +79,7 @@ def get_runbook(
     tenant: str = Depends(tenant_id),
     store: RunbookStore = Depends(get_runbook_store),
 ) -> dict[str, Any]:
+    """读取指定 Runbook 的元信息与完整 Markdown 内容。"""
     try:
         document = store.read_document(tenant, name)
     except FileNotFoundError as exc:
@@ -97,6 +103,7 @@ def put_runbook(
     db: Session = Depends(get_db),
     store: RunbookStore = Depends(get_runbook_store),
 ) -> dict[str, Any]:
+    """新建或覆盖 Runbook，校验非空与大小上限后写盘并记审计。"""
     content = body.content
     if not content.strip():
         raise HTTPException(
@@ -154,6 +161,7 @@ def delete_runbook(
     db: Session = Depends(get_db),
     store: RunbookStore = Depends(get_runbook_store),
 ) -> dict[str, Any]:
+    """删除指定 Runbook，不存在时返回 404，并记录审计。"""
     try:
         store.delete_document(tenant, name)
     except FileNotFoundError as exc:

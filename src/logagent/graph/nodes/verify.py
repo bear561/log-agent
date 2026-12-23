@@ -28,6 +28,7 @@ _CONFIDENCE_ORDER = [Confidence.LOW, Confidence.MEDIUM, Confidence.HIGH]
 
 
 def _downgrade(confidence: Confidence) -> Confidence:
+    """把置信度下调一档，最低到 LOW。"""
     index = _CONFIDENCE_ORDER.index(confidence)
     return _CONFIDENCE_ORDER[max(0, index - 1)]
 
@@ -69,9 +70,11 @@ def apply_critiques(
 
 
 def make_verify_hypotheses_node(deps: GraphDeps):
+    """创建 Critic 验证节点（闭包绑定运行时依赖）。"""
     async def verify_hypotheses_node(
         state: AgentState,
     ) -> dict[str, Any]:
+        """让 Critic 审查当前假设草稿，回写置信度与下一轮补证提示。"""
         budget = state["budget"]
         rounds = int(state.get("verification_rounds", 0)) + 1
         draft = state.get("draft")

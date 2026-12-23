@@ -45,12 +45,14 @@ _COLUMNS: dict[str, str] = {
 
 
 def _validate_identifier(value: str, label: str) -> str:
+    """校验 ClickHouse 标识符（库/表/字段名）仅含安全字符。"""
     if not isinstance(value, str) or not _IDENT_RE.match(value):
         raise ValueError(f"invalid clickhouse {label}")
     return value
 
 
 def _parse_attrs(value: object) -> dict[str, Any]:
+    """把 attrs 列（JSON 字符串或 dict）解析为字典，非法内容返回空字典。"""
     if isinstance(value, dict):
         return dict(value)
     if isinstance(value, str) and value.strip():
@@ -63,6 +65,7 @@ def _parse_attrs(value: object) -> dict[str, Any]:
 
 
 def _parse_timestamp(value: object) -> datetime:
+    """解析 ClickHouse 返回的时间戳（秒/毫秒/ISO8601），无法解析时抛错。"""
     if isinstance(value, (int, float)):
         seconds = float(value)
         if seconds > 1e11:
@@ -118,6 +121,7 @@ class ClickHouseSource(LogSource):
         self._owns_client = client is None
 
     def capabilities(self) -> SourceCapabilities:
+        """声明 ClickHouse 适配器支持检索、聚合与字段 schema。"""
         return SourceCapabilities(
             search=True,
             aggregate=True,
@@ -127,6 +131,7 @@ class ClickHouseSource(LogSource):
         )
 
     def _check_window(self, query: LogQuery) -> None:
+        """校验查询时间窗不超过该源配置的 max_range_hours 上限。"""
         span = (query.end - query.start).total_seconds()
         if span > self._max_range_hours * 3600:
             raise ValueError(
@@ -134,6 +139,7 @@ class ClickHouseSource(LogSource):
             )
 
     def _column_expr(self, field: str) -> str:
+        """把内部字段名映射为安全 SQL 表达式，未知字段落到 attrs JSON 提取。"""
         if not isinstance(field, str) or not _FIELD_RE.match(field):
             raise ValueError(f"invalid clickhouse field: {field!r}")
         if field in _COLUMNS:
@@ -152,6 +158,7 @@ class ClickHouseSource(LogSource):
         return f"JSONExtractString({_ATTRS_JSON}, '{path}')"
 
     def _headers(self) -> dict[str, str]:
+        """构造 ClickHouse HTTP 认证请求头。"""
         headers = {"Content-Type": "text/plain; charset=utf-8"}
         if self._user:
             headers["X-ClickHouse-User"] = self._user
@@ -162,6 +169,7 @@ class ClickHouseSource(LogSource):
     def _build_where(
         self, query: LogQuery
     ) -> tuple[str, dict[str, str]]:
+        """由查询 DSL 生成参数化 WHERE 子句及绑定参数。"""
         params: dict[str, str] = {}
         clauses: list[str] = []
 
@@ -205,6 +213,7 @@ class ClickHouseSource(LogSource):
     def _filter_clause(
         self, flt: FieldFilter, index: int, bind: Any
     ) -> str:
+        """把单个字段过滤条件翻译为参数化 SQL 片段。"""
         expr = self._column_expr(flt.field)
         prefix = f"f{index}"
         value = flt.value
@@ -245,6 +254,7 @@ class ClickHouseSource(LogSource):
         return "1 = 0"
 
     async def _execute(self, sql: str, params: dict[str, str]) -> str:
+        """通过 HTTP 执行只读 SQL 并返回 JSONEachRow 原始文本。"""
         query_params = {
             "database": self._database,
             "default_format": "JSONEachRow",
@@ -268,6 +278,7 @@ class ClickHouseSource(LogSource):
         return response.text
 
     async def search(self, query: LogQuery) -> list[LogEvent]:
+        """校验时间窗后执行参数化查询，并把每行 JSON 转为 LogEvent。"""
         self._check_window(query)
         where, params = self._build_where(query)
         params["p_limit"] = str(query.limit)
@@ -323,6 +334,7 @@ class ClickHouseSource(LogSource):
     async def aggregate(
         self, query: LogQuery, group_by: list[str]
     ) -> list[Bucket]:
+        """按 1~3 个字段执行 GROUP BY 计数并返回前 100 组桶。"""
         if not group_by or len(group_by) > 3:
             raise ValueError("group_by 需要 1~3 个字段")
         self._check_window(query)
@@ -359,6 +371,7 @@ class ClickHouseSource(LogSource):
         return buckets
 
     async def fields(self, service: str | None = None) -> list[FieldInfo]:
+        """返回 ClickHouse 映射后固定暴露的字段清单。"""
         del service
         return [
             FieldInfo(name="ts", type="datetime"),
@@ -371,6 +384,7 @@ class ClickHouseSource(LogSource):
         ]
 
     async def health(self) -> bool:
+        """访问 /ping 判断 ClickHouse 是否可用（要求返回 ok.）。"""
         try:
             response = await self._client.get(
                 self._ping_url, headers=self._headers()

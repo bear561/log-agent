@@ -57,6 +57,7 @@ class LogFieldsArgs(BaseModel):
 def _build_query(
     args: LogSearchArgs | LogAggregateArgs, ctx: ToolContext, limit: int
 ) -> tuple[LogQuery, list[str]]:
+    """由工具参数构建内部 LogQuery：解析时间、按上限收缩窗口并记录提示。"""
     notes: list[str] = []
     now = ctx.now()
     start = parse_time(args.start, now=now)
@@ -80,6 +81,7 @@ def _build_query(
 
 
 def _event_excerpt(event: LogEvent) -> str:
+    """把单条日志渲染为带时间/级别/服务/追踪 ID 的单行摘要并脱敏。"""
     parts = [
         event.ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
         f"[{event.level or '-'}]",
@@ -94,6 +96,7 @@ def _event_excerpt(event: LogEvent) -> str:
 def _event_evidence(
     ctx: ToolContext, source: LogSource, event: LogEvent, query: LogQuery
 ) -> Evidence:
+    """为一条日志事件创建可引用的 LOG 证据。"""
     return Evidence(
         id=ctx.new_evidence_id(),
         kind=EvidenceKind.LOG,
@@ -107,6 +110,7 @@ def _event_evidence(
 def _allowed_sources(
     ctx: ToolContext, service: str | None = None
 ) -> list[LogSource]:
+    """返回本次调查允许访问的日志源集合（按服务路由或全部源）。"""
     target = ctx.service or service
     if target:
         return ctx.registry.resolve(target, tenant_id=ctx.tenant_id)
@@ -114,12 +118,14 @@ def _allowed_sources(
 
 
 def _source_names(sources: list[LogSource]) -> dict[str, LogSource]:
+    """把日志源列表按名称索引，便于范围校验时查找。"""
     return {source.name: source for source in sources}
 
 
 def _resolve_named_source(
     ctx: ToolContext, name: str, service: str | None = None
 ) -> LogSource:
+    """按名称解析日志源，并强制其处于当前服务允许的范围内。"""
     allowed = _source_names(_allowed_sources(ctx, service))
     if name in allowed:
         return allowed[name]
@@ -135,12 +141,14 @@ def _resolve_named_source(
 def _resolve_sources(
     ctx: ToolContext, name: str | None, service: str | None
 ) -> list[LogSource]:
+    """解析本次查询要访问的日志源：指定名称则校验范围，否则取全部允许源。"""
     if name:
         return [_resolve_named_source(ctx, name, service)]
     return _allowed_sources(ctx, service)
 
 
 async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:
+    """跨允许源并发查询并合并结果，按时间排序截断后生成日志证据。"""
     limit = min(args.limit, ctx.settings.agent_search_limit)
     query, notes = _build_query(args, ctx, limit)
     sources = _resolve_sources(ctx, args.source, args.services[0] if args.services else None)
@@ -176,6 +184,7 @@ async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:
 
 
 async def _aggregate(args: LogAggregateArgs, ctx: ToolContext) -> ToolResult:
+    """在单个支持聚合的源上按字段分组计数，并输出前 50 组证据。"""
     query, notes = _build_query(args, ctx, ctx.settings.max_query_limit)
     source = _resolve_named_source(
         ctx,
@@ -212,6 +221,7 @@ async def _aggregate(args: LogAggregateArgs, ctx: ToolContext) -> ToolResult:
 
 
 async def _fields(args: LogFieldsArgs, ctx: ToolContext) -> ToolResult:
+    """列出指定日志源可用字段及其类型。"""
     source = _resolve_named_source(ctx, args.source)
     fields = await source.fields(args.service)
     lines = [f"{field.name} ({field.type})" for field in fields]
@@ -219,6 +229,7 @@ async def _fields(args: LogFieldsArgs, ctx: ToolContext) -> ToolResult:
 
 
 async def _list_sources(_: None, ctx: ToolContext) -> ToolResult:
+    """返回允许访问的日志源及其能力摘要。"""
     lines: list[str] = []
     for source in _allowed_sources(ctx):
         caps = source.capabilities()
@@ -230,6 +241,7 @@ async def _list_sources(_: None, ctx: ToolContext) -> ToolResult:
 
 
 def build_log_tools() -> list[Tool]:
+    """构造日志工具集（源列表、检索、聚合、字段查询），全部只读。"""
     return [
         Tool(
             name="list_log_sources",

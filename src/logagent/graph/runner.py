@@ -13,6 +13,7 @@ from typing import Any
 
 
 def run_config(thread_id: str) -> dict[str, Any]:
+    """生成 LangGraph 调用配置：thread_id 同时用作检查点与事件流隔离键。"""
     return {"configurable": {"thread_id": thread_id}}
 
 
@@ -36,6 +37,7 @@ async def iter_run_events(
 
 
 async def final_state(graph, thread_id: str):
+    """读取指定线程最后一个检查点的完整状态快照。"""
     return await graph.aget_state(run_config(thread_id))
 
 

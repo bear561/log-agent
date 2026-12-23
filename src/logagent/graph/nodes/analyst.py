@@ -31,6 +31,7 @@ _CODE_STOP_REASONS = frozenset(
 
 
 def _remaining_tool_calls(state: AgentState) -> int:
+    """计算当前状态剩余可用的工具调用额度。"""
     budget = state["budget"]
     return budget.max_tool_calls - budget.tool_calls_used
 
@@ -46,6 +47,7 @@ async def run_react_analyst(
     start_detail: str,
     context: dict[str, Any],
 ) -> dict[str, Any]:
+    """通用 ReAct 取证循环：调用模型→执行工具→回填结果，带预算、去重与熔断保护。"""
     budget = state["budget"]
     if reason := budget.exhausted(deps.now()):
         budget.flag(reason)

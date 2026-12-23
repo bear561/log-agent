@@ -33,6 +33,7 @@ LEVEL_ALIASES = {
 
 
 def normalize_level(value: str | None) -> str | None:
+    """把各日志格式的级别别名归一化为内部级别（warn/error/info/debug/trace）。"""
     if not value:
         return None
     normalized = value.strip().lower()

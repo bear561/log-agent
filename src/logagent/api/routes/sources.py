@@ -26,6 +26,7 @@ router = APIRouter(
 async def list_sources(
     tenant: str = Depends(tenant_id),
 ) -> dict[str, object]:
+    """构建当前租户的日志源注册表，返回各源能力与即时健康状态。"""
     registry = build_registry(get_settings(), tenant_id=tenant)
     sources = []
     try:

@@ -14,6 +14,7 @@ from typing import Any
 
 # SSE 事件格式：event 行 + data 行，以空行结束
 def sse_message(event: str, data: dict[str, Any]) -> str:
+    """把事件名与数据序列化为一条 SSE 消息帧。"""
     payload = json.dumps(data, ensure_ascii=False, default=str)
     return f"event: {event}\ndata: {payload}\n\n"
 

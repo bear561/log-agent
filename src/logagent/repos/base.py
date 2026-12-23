@@ -106,14 +106,17 @@ class RepoConnector(ABC):
     provider: str = "generic"
 
     def capabilities(self) -> RepoCapabilities:
+        """声明连接器能力（如是否支持托管平台 PR 元数据）。"""
         return RepoCapabilities()
 
     @abstractmethod
     def ensure_commit(self, repo: RepoRef, commit: str) -> Path:
+        """确保 commit 可访问并返回本地缓存路径。"""
         raise NotImplementedError
 
     @abstractmethod
     def resolve_commit(self, repo: RepoRef, commit: str) -> str:
+        """把短 SHA 或引用解析为完整 commit SHA。"""
         raise NotImplementedError
 
     @abstractmethod
@@ -125,10 +128,12 @@ class RepoConnector(ABC):
         start: int | None = None,
         end: int | None = None,
     ) -> str:
+        """读取 commit 下指定文件（可限定起止行）的文本内容。"""
         raise NotImplementedError
 
     @abstractmethod
     def list_tree(self, repo: RepoRef, commit: str) -> list[FileEntry]:
+        """列出 commit 下的文件树。"""
         raise NotImplementedError
 
     @abstractmethod
@@ -140,10 +145,12 @@ class RepoConnector(ABC):
         until: datetime | None = None,
         paths: list[str] | None = None,
     ) -> list[CommitInfo]:
+        """查询提交历史，可按时间窗与路径过滤。"""
         raise NotImplementedError
 
     @abstractmethod
     def diff(self, repo: RepoRef, old: str, new: str) -> list[FileDiff]:
+        """比较两个 commit 的变更文件列表。"""
         raise NotImplementedError
 
     @abstractmethod
@@ -154,6 +161,7 @@ class RepoConnector(ABC):
         path: str,
         lines: tuple[int, int] | None = None,
     ) -> list[BlameLine]:
+        """按行范围查询文件逐行提交/作者信息。"""
         raise NotImplementedError
 
     @abstractmethod
@@ -165,9 +173,11 @@ class RepoConnector(ABC):
         path_prefix: str | None = None,
         limit: int = 50,
     ) -> list[GrepMatch]:
+        """在 commit 内容中按模式检索匹配行。"""
         raise NotImplementedError
 
     def hosted_meta(self, repo: RepoRef, commit: str) -> HostedMeta | None:
+        """查询 commit 关联的 PR/MR 等托管平台元数据；不支持时返回 None。"""
         return None
 
 

@@ -131,10 +131,12 @@ class RelatedTestsArgs(BaseModel):
 
 
 def _untrusted(lines: list[str]) -> str:
+    """把代码输出包裹为不可信数据块，防止模型把仓库内容当指令。"""
     return wrap_untrusted("\n".join(lines), "untrusted_code_data")
 
 
 def _no_code(_ctx: ToolContext) -> ToolResult:
+    """代码情报未配置时的统一降级结果。"""
     return ToolResult(
         ok=True,
         degraded=True,
@@ -144,14 +146,17 @@ def _no_code(_ctx: ToolContext) -> ToolResult:
 
 
 def _degraded(reason: str, text: str) -> ToolResult:
+    """构造带降级原因的成功结果（不抛异常，由调用图标注降级）。"""
     return ToolResult(ok=True, degraded=True, reason=reason, content=text)
 
 
 def _display_text(text: str, max_chars: int = 300) -> str:
+    """脱敏并压缩空白后截断为单行展示文本。"""
     return " ".join(redact(text).split())[:max_chars]
 
 
 def _indexed_key(row: RepoCommit) -> tuple[int, float, str]:
+    """索引记录排序键：已索引的优先，再按索引时间与 commit。"""
     if row.indexed_at is None:
         return (0, 0.0, row.commit)
     return (1, ensure_utc(row.indexed_at).timestamp(), row.commit)
@@ -160,6 +165,7 @@ def _indexed_key(row: RepoCommit) -> tuple[int, float, str]:
 def _tenant_repo(
     session: Session, tenant_id: str, name_or_id: str
 ) -> Repo | None:
+    """按仓库名或 ID 在当前租户内查找仓库。"""
     return (
         session.query(Repo)
         .filter(
@@ -173,6 +179,7 @@ def _tenant_repo(
 def _ready_rows(
     session: Session, tenant_id: str, repo_id: str
 ) -> list[RepoCommit]:
+    """取仓库下所有已完成索引（status=ready）的 commit 记录。"""
     return (
         session.query(RepoCommit)
         .filter(
@@ -187,6 +194,7 @@ def _ready_rows(
 def _ready_commit_for(
     session: Session, tenant_id: str, repo_id: str, deploy_commit: str
 ) -> RepoCommit | None:
+    """按部署 commit（支持缩写前缀）找到对应的已索引 commit。"""
     prefix = deploy_commit.lower()
     matches = [
         row
@@ -199,6 +207,7 @@ def _ready_commit_for(
 def _latest_ready(
     session: Session, tenant_id: str, repo_id: str
 ) -> RepoCommit | None:
+    """取仓库最近一次完成索引的 commit。"""
     rows = _ready_rows(session, tenant_id, repo_id)
     return max(rows, key=_indexed_key) if rows else None
 
@@ -206,6 +215,7 @@ def _latest_ready(
 def _find_ready_matching(
     session: Session, tenant_id: str, repo_id: str, commit: str
 ) -> RepoCommit | None:
+    """按完整或缩写 SHA 匹配已索引 commit，优先精确匹配。"""
     target = commit.lower()
     rows = _ready_rows(session, tenant_id, repo_id)
     exact = next(
@@ -225,6 +235,7 @@ def _find_ready_matching(
 async def _enqueue_safely(
     ctx: ToolContext, tenant_id: str, repo_id: str, commit: str
 ) -> None:
+    """尽力补投索引任务，入队失败只记日志、不中断工具执行。"""
     if ctx.code is None:
         return
     try:
@@ -238,6 +249,7 @@ async def _enqueue_safely(
 
 
 def _env_priority(env: str) -> tuple[int, str]:
+    """环境优先级排序键：prod 优先，其余按环境名字典序。"""
     if env == "prod":
         return (0, "")
     return (1, env)
@@ -246,6 +258,7 @@ def _env_priority(env: str) -> tuple[int, str]:
 def _deploy_commits_for_repo(
     session: Session, tenant_id: str, repo: Repo
 ) -> list[tuple[str, str]]:
+    """汇总引用该仓库的所有服务在各环境的部署 (env, commit)，去重排序。"""
     services = (
         session.query(Service)
         .filter(
@@ -282,6 +295,7 @@ def _deploy_commits_for_repo(
 def _language_compatible(
     frame_language: str, repo_language: str | None
 ) -> bool:
+    """判断堆栈帧语言是否与仓库声明语言兼容（未声明时视为兼容）。"""
     if not repo_language:
         return True
     return repo_language.lower() in _FRAME_LANGUAGE_COMPAT.get(
@@ -290,6 +304,7 @@ def _language_compatible(
 
 
 def _prefix_matches(path_hint: str | None, prefix: str) -> bool:
+    """判断堆栈帧路径是否落在仓库 path_prefix 下。"""
     if path_hint is None:
         return True
     normalized_prefix = (prefix or "").strip("/")
@@ -304,6 +319,7 @@ def _prefix_matches(path_hint: str | None, prefix: str) -> bool:
 
 
 def _path_matches(path: str, path_hint: str | None) -> bool:
+    """判断仓库文件路径与提示路径是否一致（允许一方为另一方的后缀）。"""
     if not path_hint:
         return False
     hint = path_hint.replace("\\", "/").strip()
@@ -320,6 +336,7 @@ def _path_matches(path: str, path_hint: str | None) -> bool:
 
 
 def _symbol_matches(symbol: str, hint: str | None) -> bool:
+    """判断符号全名与提示名或其末段短名是否匹配。"""
     if not hint:
         return False
     stripped = hint.strip()
@@ -338,6 +355,7 @@ def _chunks_for_hint(
     commit: str,
     path_hint: str,
 ) -> list[CodeChunk]:
+    """按路径提示查找 commit 下的代码块，先用文件名过滤再精确校验。"""
     query = session.query(CodeChunk).filter(
         CodeChunk.tenant_id == tenant_id,
         CodeChunk.repo_id == repo_id,
@@ -359,6 +377,7 @@ def _chunk_for_path_line(
     path: str,
     line: int,
 ) -> CodeChunk | None:
+    """查找覆盖指定行号的代码块；未覆盖时取起始行最近的一块。"""
     rows = (
         session.query(CodeChunk)
         .filter(
@@ -398,6 +417,7 @@ def _match_in_repo(
     commit: str,
     frame: StackFrame,
 ) -> _FrameOutcome | None:
+    """在指定 commit 的符号索引中匹配堆栈帧，返回命中的位置与摘录。"""
     symbols = (
         session.query(CodeSymbol)
         .filter(
@@ -499,6 +519,7 @@ def _lookup_frames(
     deploy: DeployRef,
     entry: ServiceEntry,
 ) -> tuple[list[_FrameOutcome], list[tuple[str, str]]]:
+    """逐帧在候选仓库的已索引部署 commit 上定位符号；收集需补索引的仓库。"""
     outcomes: list[_FrameOutcome] = []
     pending: list[tuple[str, str]] = []
     for frame in frames:
@@ -561,6 +582,7 @@ def _lookup_frames(
 
 
 def _keyword_tokens(text: str) -> list[str]:
+    """从堆栈文本提取去重后的英文/数字关键词（最多 5 个）。"""
     tokens: list[str] = []
     seen: set[str] = set()
     for token in re.findall(r"[A-Za-z0-9_]+", text.lower()):
@@ -576,6 +598,7 @@ def _keyword_tokens(text: str) -> list[str]:
 async def _fallback_keyword_search(
     ctx: ToolContext, code: Any, stacktrace_text: str
 ) -> ToolResult:
+    """堆栈无法解析时，用关键词做代码检索兜底并标记降级。"""
     tokens = _keyword_tokens(stacktrace_text)
     if not tokens:
         return ToolResult(
@@ -588,6 +611,7 @@ async def _fallback_keyword_search(
     query = " ".join(tokens)
 
     def work() -> tuple[Any, dict[str, str]]:
+        """在线程内构造检索器并执行无作用域限制的关键词检索。"""
         with code.session_scope() as session:
             result = build_code_search(
                 session, settings=ctx.settings
@@ -643,6 +667,7 @@ async def _fallback_keyword_search(
 async def _resolve_stacktrace(
     args: ResolveStacktraceArgs, ctx: ToolContext
 ) -> ToolResult:
+    """解析堆栈并在部署 commit 上定位源码；失败时降级为关键词检索或标注原因。"""
     if ctx.code is None:
         return _no_code(ctx)
     code = ctx.code
@@ -662,6 +687,7 @@ async def _resolve_stacktrace(
         list[_FrameOutcome],
         list[tuple[str, str]],
     ]:
+        """在线程内解析服务部署并逐帧匹配已索引 commit。"""
         with code.session_scope() as session:
             deploy = resolve_deploy(
                 session,
@@ -763,6 +789,7 @@ async def _resolve_stacktrace(
 async def _code_search(
     args: CodeSearchArgs, ctx: ToolContext
 ) -> ToolResult:
+    """在已索引的部署 commit 上做全文混合检索并生成代码证据。"""
     if ctx.code is None:
         return _no_code(ctx)
     code = ctx.code
@@ -771,6 +798,7 @@ async def _code_search(
     limit = min(args.limit, ctx.settings.code_search_max_limit)
 
     def work() -> tuple[str, Any, dict[str, str]]:
+        """在线程内执行代码检索并补齐命中仓库名称。"""
         with code.session_scope() as session:
             repo_id: str | None = None
             if args.repo:
@@ -880,6 +908,7 @@ def _chunk_for_symbol(
     start_line: int,
     end_line: int,
 ) -> CodeChunk | None:
+    """查找与符号行范围相交的代码块；无相交时回退到该文件的首块。"""
     rows = (
         session.query(CodeChunk)
         .filter(
@@ -904,11 +933,13 @@ def _chunk_for_symbol(
 async def _symbol_lookup(
     args: SymbolLookupArgs, ctx: ToolContext
 ) -> ToolResult:
+    """按精确符号名查询定义位置，并用 grep 启发式查找调用方。"""
     if ctx.code is None:
         return _no_code(ctx)
     code = ctx.code
 
     def work() -> _SymbolLookupData:
+        """在线程内查找符号定义、chunk 与 grep 调用引用。"""
         with code.session_scope() as session:
             repo = _tenant_repo(session, ctx.tenant_id, args.repo)
             if repo is None:
@@ -1114,6 +1145,7 @@ async def _symbol_lookup(
 
 
 async def _read_code(args: ReadCodeArgs, ctx: ToolContext) -> ToolResult:
+    """读取指定仓库/commit 的文件行范围（最多 200 行），生成代码证据。"""
     if ctx.code is None:
         return _no_code(ctx)
     code = ctx.code
@@ -1127,6 +1159,7 @@ async def _read_code(args: ReadCodeArgs, ctx: ToolContext) -> ToolResult:
         clipped = True
 
     def work() -> tuple[str, str, str, str]:
+        """在线程内通过连接器解析 commit 并读取文件行范围。"""
         with code.session_scope() as session:
             repo = _tenant_repo(session, ctx.tenant_id, args.repo)
             if repo is None:
@@ -1208,6 +1241,7 @@ class _RecentChangesData:
 def _select_ready_deploy(
     session: Session, tenant_id: str, repo: Repo
 ) -> tuple[RepoCommit | None, str | None, bool]:
+    """在仓库关联部署中选择已索引的 commit，返回 (记录, 部署 commit, 是否有部署)。"""
     deploy_commits = _deploy_commits_for_repo(session, tenant_id, repo)
     if not deploy_commits:
         return None, None, False
@@ -1230,6 +1264,7 @@ def _select_ready_deploy(
 async def _recent_changes(
     args: RecentChangesArgs, ctx: ToolContext
 ) -> ToolResult:
+    """查看部署 commit 时间窗内的提交与文件变更，时间窗上限 168 小时。"""
     if ctx.code is None:
         return _no_code(ctx)
     code = ctx.code
@@ -1253,6 +1288,7 @@ async def _recent_changes(
         return ToolResult(ok=False, content=f"路径参数非法: {exc}")
 
     def work() -> _RecentChangesData:
+        """在线程内解析部署 commit 并拉取时间窗内提交与变更文件。"""
         with code.session_scope() as session:
             repo = _tenant_repo(session, ctx.tenant_id, args.repo)
             if repo is None:
@@ -1436,6 +1472,7 @@ class _BlameData:
 
 
 async def _blame(args: BlameArgs, ctx: ToolContext) -> ToolResult:
+    """按行范围读取 blame 信息，按提交/作者合并为证据组（最多 20 组）。"""
     if ctx.code is None:
         return _no_code(ctx)
     code = ctx.code
@@ -1453,6 +1490,7 @@ async def _blame(args: BlameArgs, ctx: ToolContext) -> ToolResult:
         clipped = True
 
     def work() -> _BlameData:
+        """在线程内解析 commit 并读取指定行范围的 blame 信息。"""
         with code.session_scope() as session:
             repo = _tenant_repo(session, ctx.tenant_id, args.repo)
             if repo is None:
@@ -1564,6 +1602,7 @@ class _OwnersData:
 
 
 def _path_under_prefix(path: str, prefix: str) -> bool:
+    """判断文件路径是否位于给定目录前缀之下。"""
     normalized_prefix = (prefix or "").strip("/")
     if not normalized_prefix:
         return True
@@ -1576,6 +1615,7 @@ def _path_under_prefix(path: str, prefix: str) -> bool:
 def _path_language_compatible(
     repo_language: str | None, detected_language: str | None
 ) -> bool:
+    """判断仓库声明语言与文件检测语言是否兼容（TS/JS 兼容 node 仓库）。"""
     if not repo_language or not detected_language:
         return True
     repo_lang = repo_language.lower()
@@ -1588,6 +1628,7 @@ def _path_language_compatible(
 
 
 def _parse_codeowners(text: str) -> list[tuple[str, list[str]]]:
+    """解析 CODEOWNERS 文本为 (glob 模式, owners) 列表，忽略注释与无效行。"""
     rules: list[tuple[str, list[str]]] = []
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -1609,6 +1650,7 @@ def _parse_codeowners(text: str) -> list[tuple[str, list[str]]]:
 
 
 def _codeowners_pattern_matches(pattern: str, path: str) -> bool:
+    """按 CODEOWNERS 规则语义匹配路径：无斜杠模式匹配任一路径段。"""
     normalized_path = path.replace("\\", "/").lstrip("/")
     normalized_pattern = pattern.strip()
     if not normalized_path or not normalized_pattern:
@@ -1636,6 +1678,7 @@ def _codeowners_pattern_matches(pattern: str, path: str) -> bool:
 def _match_codeowners(
     rules: list[tuple[str, list[str]]], path: str
 ) -> tuple[str, list[str]] | None:
+    """取最后一个匹配路径的 CODEOWNERS 规则（后者优先覆盖前者）。"""
     matched: tuple[str, list[str]] | None = None
     for pattern, owners in rules:
         if _codeowners_pattern_matches(pattern, path):
@@ -1644,6 +1687,7 @@ def _match_codeowners(
 
 
 async def _owners(args: OwnersArgs, ctx: ToolContext) -> ToolResult:
+    """解析仓库 CODEOWNERS 获取路径负责人，未命中时回退服务目录 owners。"""
     if ctx.code is None:
         return _no_code(ctx)
     if args.repo is None and args.service is None:
@@ -1651,6 +1695,7 @@ async def _owners(args: OwnersArgs, ctx: ToolContext) -> ToolResult:
     code = ctx.code
 
     def work() -> _OwnersData:
+        """在线程内解析服务/仓库作用域并读取 CODEOWNERS 或目录 owners。"""
         with code.session_scope() as session:
             service_entry: ServiceEntry | None = None
             if args.service:
@@ -1883,6 +1928,7 @@ class _RelatedTestsData:
 
 
 def _is_test_path(path: str) -> bool:
+    """按目录名与常见测试文件命名模式判断路径是否为测试文件。"""
     normalized = path.replace("\\", "/")
     parts = normalized.split("/")
     directories = parts[:-1]
@@ -1907,6 +1953,7 @@ def _is_test_path(path: str) -> bool:
 async def _related_tests(
     args: RelatedTestsArgs, ctx: ToolContext
 ) -> ToolResult:
+    """按符号名与测试文件命名启发式查找相关测试，仅作人工验证候选。"""
     if ctx.code is None:
         return _no_code(ctx)
     if args.commit and not args.repo:
@@ -1918,6 +1965,7 @@ async def _related_tests(
     short_lower = short.lower()
 
     def work() -> _RelatedTestsData:
+        """在线程内按作用域检索引用该符号的测试文件候选。"""
         with code.session_scope() as session:
             scope: list[tuple[str, str, str]] = []
             if args.repo:
@@ -2197,6 +2245,7 @@ async def _related_tests(
 
 
 def build_core_code_tools() -> list[Tool]:
+    """构造核心代码工具：堆栈定位、代码检索、符号查询与文件读取。"""
     return [
         Tool(
             name="resolve_stacktrace",
@@ -2236,6 +2285,7 @@ def build_core_code_tools() -> list[Tool]:
 
 
 def build_code_tools() -> list[Tool]:
+    """构造完整代码工具集：核心工具 + 变更、blame、负责人与相关测试。"""
     core = build_core_code_tools()
     return [
         *core,
