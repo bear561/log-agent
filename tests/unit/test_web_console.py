@@ -54,6 +54,12 @@ def test_console_assets_csp_and_api_usage():
             'id="service-deploys"',
             'id="service-log-sources"',
             'id="repo-list"',
+            'id="runbook-dirty"',
+            'id="source-dirty"',
+            'id="service-dirty"',
+            'class="view-head"',
+            "测试连接不会保存配置",
+            "有未保存修改",
         ):
             assert marker in text, marker
 
@@ -101,6 +107,7 @@ def test_console_assets_csp_and_api_usage():
             "loadAdminRepos",
             "triggerRepoIndex",
             "switchAdminPane",
+            "setDirty",
         ):
             assert marker in script, marker
 
