@@ -529,6 +529,7 @@ uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
 - 顶部填写租户（`X-Tenant-Id`）与 API Token（`LOGAGENT_API_TOKEN`，可选），存于 `sessionStorage`。
 - 「事故与报告」：状态筛选/刷新事故列表；查看详情（报告摘要、影响、置信度、缺失证据、假设与验证、证据目录）；可触发/重跑分析、在 `analyzing + needs_human` 时提交人工确认、提交反馈并查看反馈历史。
 - 「对话排查」：提交问题/服务/时间窗 → `POST /v1/chat` → 轮询结果并展示答案、引用、置信度、建议与缺失证据。
+- 「Runbook 管理」：按租户列出/读取/新建/编辑/删除 runbook（对应 `/v1/knowledge/runbooks` API），显示 UTF-8 字节数、保存/删除操作与状态提示。
 - 安全：严格 CSP meta（仅 `'self'`）、无外链/CDN/内联脚本，全部动态内容通过 `textContent` 渲染。
 
 **IM 机器人**：`POST /v1/im/{provider}`（`generic` / `slack`）接收文本问题并异步复用对话排查：

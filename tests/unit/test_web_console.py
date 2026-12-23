@@ -30,6 +30,18 @@ def test_console_assets_csp_and_api_usage():
         assert "http://" not in text and "https://" not in text
         assert "<script>" not in text
         assert "style=" not in text
+        for marker in (
+            'id="tab-runbooks"',
+            'data-view="runbooks"',
+            'id="view-runbooks"',
+            'id="runbook-list"',
+            'id="runbook-form"',
+            'id="runbook-name"',
+            'id="runbook-content"',
+            'id="runbook-save"',
+            'id="runbook-delete"',
+        ):
+            assert marker in text, marker
 
         js = client.get("/console/app.js")
         assert js.status_code == 200
@@ -45,11 +57,25 @@ def test_console_assets_csp_and_api_usage():
             "/v1/incidents/${encodeURIComponent(incidentId)}/analyze",
             "/v1/incidents/${encodeURIComponent(incidentId)}/review",
             "/v1/chat",
+            "/v1/knowledge/runbooks",
+            "/v1/knowledge/runbooks/${encodeURIComponent(name)}",
             "X-Tenant-Id",
             "Authorization",
             "sessionStorage",
         ):
             assert route in script, route
+        for marker in (
+            "RUNBOOK_NAME_RE",
+            "loadRunbooks",
+            "renderRunbookList",
+            "selectRunbook",
+            "saveRunbook",
+            "deleteRunbook",
+            'method: "PUT"',
+            'method: "DELETE"',
+            "TextEncoder",
+        ):
+            assert marker in script, marker
 
         css = client.get("/console/styles.css")
         assert css.status_code == 200

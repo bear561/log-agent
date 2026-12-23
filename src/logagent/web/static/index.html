@@ -33,6 +33,7 @@
     <nav class="tabs" role="tablist" aria-label="功能视图">
       <button type="button" class="tab active" id="tab-incidents" role="tab" data-view="incidents">事故与报告</button>
       <button type="button" class="tab" id="tab-chat" role="tab" data-view="chat">对话排查</button>
+      <button type="button" class="tab" id="tab-runbooks" role="tab" data-view="runbooks">Runbook 管理</button>
     </nav>
 
     <section id="view-incidents" class="view" role="tabpanel">
@@ -87,6 +88,48 @@
       </form>
       <div id="chat-status" class="status-line" aria-live="polite"></div>
       <section id="chat-result" class="panel chat-result hidden" aria-live="polite"></section>
+    </section>
+
+    <section id="view-runbooks" class="view hidden" role="tabpanel">
+      <div class="toolbar">
+        <div class="filters">
+          <button type="button" class="btn btn-primary" id="runbook-new">新建 Runbook</button>
+          <button type="button" class="btn" id="runbook-refresh">刷新列表</button>
+        </div>
+        <span id="runbook-count" class="muted" aria-live="polite"></span>
+      </div>
+      <div class="grid">
+        <aside class="panel list-panel" aria-label="Runbook 列表">
+          <h2>Runbook 列表</h2>
+          <div id="runbook-list" class="runbook-list"></div>
+        </aside>
+        <article class="panel" aria-live="polite">
+          <form id="runbook-form" class="runbook-editor" autocomplete="off">
+            <div class="detail-head">
+              <div class="detail-title">
+                <h2>编辑 Runbook</h2>
+                <p id="runbook-status" class="muted" aria-live="polite">选择左侧文档或新建。</p>
+              </div>
+              <div class="actions-row">
+                <button type="button" class="btn btn-danger" id="runbook-delete" disabled>删除</button>
+                <button type="submit" class="btn btn-primary" id="runbook-save">保存</button>
+              </div>
+            </div>
+            <label class="field">
+              <span>文件名（.md 结尾，仅字母、数字、点、下划线、短横线）</span>
+              <input id="runbook-name" type="text" maxlength="67" placeholder="payment-timeout.md" required>
+            </label>
+            <label class="field">
+              <span>Markdown 内容（按 # / ## 标题分节检索）</span>
+              <textarea id="runbook-content" class="runbook-content" rows="18" placeholder="# Payment Timeout&#10;&#10;## Diagnosis&#10;Check bank gateway latency."></textarea>
+            </label>
+            <div class="runbook-foot">
+              <span id="runbook-bytes" class="muted">UTF-8 字节数：0</span>
+              <span class="muted">保存后知识检索工具可立即检索到新内容。</span>
+            </div>
+          </form>
+        </article>
+      </div>
     </section>
   </main>
 
