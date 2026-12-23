@@ -10,11 +10,33 @@ from __future__ import annotations
 
 from typing import Any
 
+from logagent.catalog.deploy_resolver import get_service_entry
 from logagent.graph.deps import GraphDeps
 from logagent.graph.nodes.analyst import run_react_analyst
 from logagent.graph.nodes.common import analyst_shared_context, emit
 from logagent.graph.state import AgentState
 from logagent.tools.base import ToolContext
+
+
+def _service_mapping_missing(
+    deps: GraphDeps, tenant_id: str, service: str
+) -> bool:
+    """服务目录已有条目但缺少仓库或部署映射时返回 True。
+
+    无服务目录条目时保持原行为（由代码工具降级并标记 code_degraded）。
+    """
+    if deps.code is None:
+        return False
+    try:
+        with deps.code.session_scope() as session:
+            entry = get_service_entry(
+                session, tenant_id=tenant_id, service=service
+            )
+    except Exception:
+        return False
+    return bool(
+        entry is not None and (not entry.repos or not entry.deploys)
+    )
 
 
 def make_code_analyst_node(deps: GraphDeps):
@@ -25,6 +47,18 @@ def make_code_analyst_node(deps: GraphDeps):
                     "type": "progress",
                     "node": "code_analyst",
                     "detail": "代码情报未配置，跳过代码取证",
+                }
+            )
+            return {"pending_evidence": [], "errors": []}
+        service = state.get("service")
+        if service and _service_mapping_missing(
+            deps, state.get("tenant_id", ""), service
+        ):
+            emit(
+                {
+                    "type": "progress",
+                    "node": "code_analyst",
+                    "detail": "服务未配置仓库/部署映射，跳过代码取证",
                 }
             )
             return {"pending_evidence": [], "errors": []}

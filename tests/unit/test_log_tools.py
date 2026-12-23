@@ -92,6 +92,67 @@ async def test_aggregate(tools, ctx):
     assert "->" in result.content
 
 
+async def test_log_tools_enforce_service_source_scope():
+    settings = Settings(_env_file=None, environment="test")
+    registry = SourceRegistry(
+        [
+            FakeSource(now=NOW, name="fake"),
+            FakeSource(now=NOW, name="service-a"),
+            FakeSource(now=NOW, name="service-b"),
+        ],
+        service_router=lambda tenant, service: (
+            ["service-a"] if service == "payment-api" else None
+        ),
+    )
+    scoped = ToolContext(
+        tenant_id="t1",
+        registry=registry,
+        settings=settings,
+        now=lambda: NOW,
+        service="payment-api",
+    )
+    tools = ToolRegistry(build_log_tools())
+
+    listed = await tools.execute("list_log_sources", {}, scoped)
+    assert listed.ok
+    assert "service-a:" in listed.content
+    assert "service-b:" not in listed.content
+    assert "fake:" not in listed.content
+
+    searched = await tools.execute(
+        "log_search",
+        {
+            "services": ["payment-api"],
+            "levels": ["error"],
+            "start": "2h",
+            "limit": 10,
+        },
+        scoped,
+    )
+    assert searched.ok and searched.evidence
+    assert all(item.source == "service-a" for item in searched.evidence)
+
+    for tool_name, payload in (
+        ("log_search", {"source": "fake", "start": "2h"}),
+        (
+            "log_aggregate",
+            {"source": "fake", "group_by": ["level"], "start": "2h"},
+        ),
+        ("log_fields", {"source": "service-b"}),
+    ):
+        blocked = await tools.execute(tool_name, payload, scoped)
+        assert not blocked.ok
+        assert "不在当前服务可用范围" in blocked.content
+
+    allowed_agg = await tools.execute(
+        "log_aggregate",
+        {"source": "service-a", "group_by": ["level"], "start": "24h"},
+        scoped,
+    )
+    assert allowed_agg.ok and allowed_agg.evidence
+    assert all(item.source == "service-a" for item in allowed_agg.evidence)
+
+
 async def test_aggregate_unsupported_source(ctx):
     class NoAgg(FakeSource):
         def capabilities(self):
