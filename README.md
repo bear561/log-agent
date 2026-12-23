@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）、**P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）与 **P7c**（PHP/Ruby 语言、Runbook 管理 API、反馈写回 case memory、多 Agent 协作优化）已完成。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）、**P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）与 **P7c**（PHP/Ruby 语言、Runbook 管理 API、反馈写回 case memory、多 Agent 协作优化）已完成；控制台新增 Runbook 管理界面与统一「系统配置」管理端。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -530,6 +530,7 @@ uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
 - 「事故与报告」：状态筛选/刷新事故列表；查看详情（报告摘要、影响、置信度、缺失证据、假设与验证、证据目录）；可触发/重跑分析、在 `analyzing + needs_human` 时提交人工确认、提交反馈并查看反馈历史。
 - 「对话排查」：提交问题/服务/时间窗 → `POST /v1/chat` → 轮询结果并展示答案、引用、置信度、建议与缺失证据。
 - 「Runbook 管理」：按租户列出/读取/新建/编辑/删除 runbook（对应 `/v1/knowledge/runbooks` API），显示 UTF-8 字节数、保存/删除操作与状态提示。
+- 「系统配置」：统一管理端（日志源 / 服务与仓库 / 代码索引），直接配置后下一次查询/分析立即生效，无需改 `.env` 或重启 API/Worker（见下方「统一管理端」）。
 - 安全：严格 CSP meta（仅 `'self'`）、无外链/CDN/内联脚本，全部动态内容通过 `textContent` 渲染。
 
 **IM 机器人**：`POST /v1/im/{provider}`（`generic` / `slack`）接收文本问题并异步复用对话排查：
@@ -629,6 +630,23 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 - **Critic 驱动按需重调度**：验证回边需要补充取证时，按证据缺口（缺失该类型证据）与 `verification_hints` 领域关键词选择分析员子集；未配置的 `code_analyst`/`knowledge_analyst` 不再被调度；无匹配时回退全部可用分析员。
 - **重复工具调用去重**：同一分析员 ReAct 循环内完全相同的工具名 + 规范化参数只执行一次，后续重复调用复用上次工具输出，不重复消耗工具调用预算、不重复产出证据，`tool_result` 事件带 `cached=true`。
 
+### 统一管理端（系统配置）
+
+控制台顶部「系统配置」页签提供开发/运维可直接使用的管理端，后端 API 前缀 `/v1/admin`（受 `LOGAGENT_API_TOKEN` 保护，按 `X-Tenant-Id` 隔离）：
+
+- **日志源**：管理租户级日志源配置（`file` / `loki` / `clickhouse` / `elasticsearch`），支持列表、创建/编辑、启用/停用、删除与测试连接。凭据（token / password / api_key）只写入不回显，编辑留空保持原值；配置落 `log_source_configs` 表（迁移 `0007_log_source_configs`），API 与 Worker 在下一次查询/分析时按租户实时加载，**保存即生效，无需重启**。
+- **服务与仓库**：可视化编辑服务目录（服务名、团队、负责人、日志源路由、仓库映射、各环境部署 commit）。保存时原子写入 `<LOGAGENT_CATALOG_DIR>/<tenant>/<service>.yaml` 并同步到 `services` / `repos` 表；删除会软停用服务；同步失败会恢复原 YAML。仓库映射自动 upsert 到 `repos`。
+- **代码索引**：查看租户仓库和最近 10 条索引记录（状态/错误/符号/切块/向量计数），输入部署 commit 触发索引（复用 `/v1/repos/{id}/index`）；进行中自动轮询刷新，也可手动刷新。
+- **安全**：管理端 API 受 `LOGAGENT_API_TOKEN` 保护；管理端输入的 token / password / api_key 存于 `log_source_configs.config`（数据库），接口与错误消息仅返回 `*_configured` 标记；生产环境请限制数据库访问并务必配置 API Token。
+
+**本地开发应用日志接入示例**
+
+1. 让本地应用把日志写到本机文件（JSONL 字段 `ts/timestamp`、`service`、`level`、`message`，或纯文本行含行首时间与 `ERROR/INFO` 等关键字；纯文本可依赖默认服务名）。
+2. 控制台「系统配置 → 日志源 → 新建日志源」：类型 `file`，路径填该文件绝对/相对路径（API/Worker 进程可读），默认服务名如 `local-dev`；保存后可点「测试连接」确认文件存在。
+3. 「服务与仓库 → 新建服务」：服务名 `local-dev`，日志源路由勾选刚创建的日志源；如需代码分析，添加仓库映射（本地 git 可用 `file:///...` 或 `generic` + URL），并填写 `deploys.prod.commit`（7~40 位 commit）；保存并同步。
+4. 「代码索引」找到仓库，输入部署 commit 点「开始索引」，等待状态变为 `ready`。
+5. 在「对话排查」提问并填服务 `local-dev`（或发告警 Webhook 使用该服务），即可并行日志 + 代码 + 知识取证。
+
 ### HTTP API
 
 | 端点 | 方法 | 说明 |
@@ -636,7 +654,7 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 | `/healthz` | GET | 存活探针 |
 | `/readyz` | GET | 就绪探针（检查数据库） |
 | `/metrics` | GET | Prometheus 指标 |
-| `/v1/sources` | GET | 列出日志源、能力声明与健康状态 |
+| `/v1/sources` | GET | 列出已注册日志源、能力声明与健康状态（含租户管理端配置） |
 | `/v1/chat` | POST | 提交对话排查，返回 `run_id`（202） |
 | `/v1/chat/{run_id}` | GET | 查询运行状态与最终答案 |
 | `/v1/chat/{run_id}/events` | GET | SSE 取证进度流（支持断线重连回放） |
@@ -651,6 +669,12 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 | `/v1/incidents/{id}/feedback` | POST/GET | 提交/查询报告人工反馈（`correct/partial/wrong` + 原因，写回 case memory） |
 | `/v1/knowledge/runbooks` | GET | 列出当前租户 runbook 元数据 |
 | `/v1/knowledge/runbooks/{name}` | GET/PUT/DELETE | 读取/写入（创建或更新）/删除 runbook（`.md` 白名单、大小上限、审计） |
+| `/v1/admin/sources` | GET/POST | 管理端列出/创建租户日志源配置（凭据不回显） |
+| `/v1/admin/sources/{id}` | PUT/DELETE | 管理端更新/删除日志源配置（留空密钥保持原值） |
+| `/v1/admin/sources/test` | POST | 管理端测试日志源配置连接 |
+| `/v1/admin/services` | GET | 管理端列出服务目录条目 |
+| `/v1/admin/services/{name}` | PUT/DELETE | 管理端保存（写 YAML 并同步）/删除（软停用）服务 |
+| `/v1/admin/repos` | GET | 管理端列出仓库与最近索引记录 |
 | `/v1/im/{provider}` | POST | IM 机器人入站（`generic`/`slack`，HMAC 验签，202 入队对话排查） |
 | `/console/` | GET | Web 控制台（静态页面，同源调用上述 API） |
 | `/v1/audit` | GET | 查询审计（动作/资源/时间/租户） |

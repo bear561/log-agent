@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from logagent.api.deps import get_registry, require_api_token, tenant_id
-from logagent.sources import SourceRegistry
+from logagent.api.deps import require_api_token, tenant_id
+from logagent.config import get_settings
+from logagent.sources import build_registry
+from logagent.sources.configs import aclose_source
 
 router = APIRouter(
     prefix="/v1/sources",
@@ -22,16 +24,20 @@ router = APIRouter(
 
 @router.get("")
 async def list_sources(
-    registry: SourceRegistry = Depends(get_registry),
     tenant: str = Depends(tenant_id),
 ) -> dict[str, object]:
+    registry = build_registry(get_settings(), tenant_id=tenant)
     sources = []
-    for source in registry.all():
-        sources.append(
-            {
-                "name": source.name,
-                "capabilities": source.capabilities().model_dump(),
-                "healthy": await source.health(),
-            }
-        )
+    try:
+        for source in registry.all():
+            sources.append(
+                {
+                    "name": source.name,
+                    "capabilities": source.capabilities().model_dump(),
+                    "healthy": await source.health(),
+                }
+            )
+    finally:
+        for source in registry.all():
+            await aclose_source(source)
     return {"tenant": tenant, "sources": sources}

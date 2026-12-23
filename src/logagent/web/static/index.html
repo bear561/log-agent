@@ -34,6 +34,7 @@
       <button type="button" class="tab active" id="tab-incidents" role="tab" data-view="incidents">事故与报告</button>
       <button type="button" class="tab" id="tab-chat" role="tab" data-view="chat">对话排查</button>
       <button type="button" class="tab" id="tab-runbooks" role="tab" data-view="runbooks">Runbook 管理</button>
+      <button type="button" class="tab" id="tab-admin" role="tab" data-view="admin">系统配置</button>
     </nav>
 
     <section id="view-incidents" class="view" role="tabpanel">
@@ -130,6 +131,266 @@
           </form>
         </article>
       </div>
+    </section>
+
+    <section id="view-admin" class="view hidden" role="tabpanel">
+      <nav class="subtabs" role="tablist" aria-label="系统配置分类">
+        <button type="button" class="subtab active" id="subtab-sources" data-admin="sources" role="tab">日志源</button>
+        <button type="button" class="subtab" id="subtab-services" data-admin="services" role="tab">服务与仓库</button>
+        <button type="button" class="subtab" id="subtab-repos" data-admin="repos" role="tab">代码索引</button>
+      </nav>
+
+      <section id="admin-pane-sources" class="admin-pane" role="tabpanel">
+        <div class="toolbar">
+          <div class="filters">
+            <button type="button" class="btn btn-primary" id="source-new">新建日志源</button>
+            <button type="button" class="btn" id="source-refresh">刷新</button>
+          </div>
+          <span id="source-registered" class="muted" aria-live="polite"></span>
+        </div>
+        <div class="grid">
+          <aside class="panel list-panel" aria-label="日志源列表">
+            <h2>已配置日志源</h2>
+            <div id="source-list" class="runbook-list"></div>
+          </aside>
+          <article class="panel" aria-live="polite">
+            <form id="source-form" class="runbook-editor" autocomplete="off">
+              <div class="detail-head">
+                <div class="detail-title">
+                  <h2>编辑日志源</h2>
+                  <p id="source-status" class="muted" aria-live="polite">选择左侧日志源或新建。</p>
+                </div>
+                <div class="actions-row">
+                  <button type="button" class="btn" id="source-test">测试连接</button>
+                  <button type="button" class="btn btn-danger" id="source-delete" disabled>删除</button>
+                  <button type="submit" class="btn btn-primary" id="source-save">保存</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field">
+                  <span>名称（唯一，用于服务日志源路由）</span>
+                  <input id="source-name" type="text" maxlength="64" placeholder="local-app-file" required>
+                </label>
+                <label class="field">
+                  <span>类型</span>
+                  <select id="source-kind">
+                    <option value="file">file（本机日志文件）</option>
+                    <option value="loki">loki</option>
+                    <option value="clickhouse">clickhouse</option>
+                    <option value="elasticsearch">elasticsearch / opensearch</option>
+                  </select>
+                </label>
+                <label class="check-field">
+                  <input id="source-enabled" type="checkbox" checked>
+                  <span>启用</span>
+                </label>
+              </div>
+
+              <fieldset class="source-kind-fields" data-kind="file">
+                <legend>文件日志源（本地开发常用）</legend>
+                <label class="field">
+                  <span>日志文件路径（服务端本机路径）</span>
+                  <input id="source-file-path" type="text" maxlength="1024" placeholder="C:/dev/myapp/logs/app.log 或 ./logs/app.log">
+                </label>
+                <div class="form-row">
+                  <label class="field">
+                    <span>默认服务名（纯文本日志无 service 字段时使用）</span>
+                    <input id="source-file-default_service" type="text" maxlength="255" placeholder="my-local-app">
+                  </label>
+                  <label class="field">
+                    <span>编码</span>
+                    <input id="source-file-encoding" type="text" maxlength="32" placeholder="utf-8">
+                  </label>
+                </div>
+                <p class="muted">支持 JSONL（ts/timestamp、service、level、message）或纯文本行（识别行首时间与 LEVEL 关键词）。保存后新分析和新查询立即生效。</p>
+              </fieldset>
+
+              <fieldset class="source-kind-fields hidden" data-kind="loki">
+                <legend>Loki</legend>
+                <label class="field">
+                  <span>Base URL</span>
+                  <input id="source-loki-base_url" type="text" maxlength="1024" placeholder="localhost:3100">
+                </label>
+                <div class="form-row">
+                  <label class="field">
+                    <span>Tenant ID（可选）</span>
+                    <input id="source-loki-tenant_id" type="text" maxlength="128">
+                  </label>
+                  <label class="field">
+                    <span>Token（可选，编辑留空保持不变）</span>
+                    <input id="source-loki-token" type="password" maxlength="4096" autocomplete="new-password">
+                  </label>
+                  <label class="field">
+                    <span>超时（秒）</span>
+                    <input id="source-loki-timeout_seconds" type="number" min="0.1" step="1" placeholder="10">
+                  </label>
+                  <label class="field">
+                    <span>时间窗上限（小时）</span>
+                    <input id="source-loki-max_range_hours" type="number" min="1" max="720" placeholder="168">
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset class="source-kind-fields hidden" data-kind="clickhouse">
+                <legend>ClickHouse</legend>
+                <label class="field">
+                  <span>URL</span>
+                  <input id="source-clickhouse-url" type="text" maxlength="1024" placeholder="localhost:8123">
+                </label>
+                <div class="form-row">
+                  <label class="field">
+                    <span>数据库</span>
+                    <input id="source-clickhouse-database" type="text" maxlength="128" placeholder="default">
+                  </label>
+                  <label class="field">
+                    <span>表</span>
+                    <input id="source-clickhouse-table" type="text" maxlength="128" placeholder="logs">
+                  </label>
+                  <label class="field">
+                    <span>用户（可选）</span>
+                    <input id="source-clickhouse-user" type="text" maxlength="255">
+                  </label>
+                  <label class="field">
+                    <span>密码（可选，编辑留空保持不变）</span>
+                    <input id="source-clickhouse-password" type="password" maxlength="4096" autocomplete="new-password">
+                  </label>
+                  <label class="field">
+                    <span>超时（秒）</span>
+                    <input id="source-clickhouse-timeout_seconds" type="number" min="0.1" step="1" placeholder="10">
+                  </label>
+                  <label class="field">
+                    <span>时间窗上限（小时）</span>
+                    <input id="source-clickhouse-max_range_hours" type="number" min="1" max="720" placeholder="168">
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset class="source-kind-fields hidden" data-kind="elasticsearch">
+                <legend>Elasticsearch / OpenSearch</legend>
+                <label class="field">
+                  <span>URL</span>
+                  <input id="source-es-url" type="text" maxlength="1024" placeholder="localhost:9200">
+                </label>
+                <div class="form-row">
+                  <label class="field">
+                    <span>索引 / 别名</span>
+                    <input id="source-es-index" type="text" maxlength="255" placeholder="logs">
+                  </label>
+                  <label class="field">
+                    <span>用户（可选）</span>
+                    <input id="source-es-user" type="text" maxlength="255">
+                  </label>
+                  <label class="field">
+                    <span>密码（可选，编辑留空保持不变）</span>
+                    <input id="source-es-password" type="password" maxlength="4096" autocomplete="new-password">
+                  </label>
+                  <label class="field">
+                    <span>API Key（可选，优先于密码，编辑留空保持不变）</span>
+                    <input id="source-es-api_key" type="password" maxlength="4096" autocomplete="new-password">
+                  </label>
+                  <label class="field">
+                    <span>超时（秒）</span>
+                    <input id="source-es-timeout_seconds" type="number" min="0.1" step="1" placeholder="10">
+                  </label>
+                  <label class="field">
+                    <span>时间窗上限（小时）</span>
+                    <input id="source-es-max_range_hours" type="number" min="1" max="720" placeholder="168">
+                  </label>
+                  <label class="field">
+                    <span>时间字段</span>
+                    <input id="source-es-timestamp_field" type="text" maxlength="128" placeholder="@timestamp">
+                  </label>
+                  <label class="field">
+                    <span>服务字段</span>
+                    <input id="source-es-service_field" type="text" maxlength="128" placeholder="service">
+                  </label>
+                  <label class="field">
+                    <span>级别字段</span>
+                    <input id="source-es-level_field" type="text" maxlength="128" placeholder="level">
+                  </label>
+                  <label class="field">
+                    <span>消息字段</span>
+                    <input id="source-es-message_field" type="text" maxlength="128" placeholder="message">
+                  </label>
+                </div>
+              </fieldset>
+            </form>
+          </article>
+        </div>
+      </section>
+
+      <section id="admin-pane-services" class="admin-pane hidden" role="tabpanel">
+        <div class="toolbar">
+          <div class="filters">
+            <button type="button" class="btn btn-primary" id="service-new">新建服务</button>
+            <button type="button" class="btn" id="service-refresh">刷新</button>
+          </div>
+          <span id="service-count" class="muted" aria-live="polite"></span>
+        </div>
+        <div class="grid">
+          <aside class="panel list-panel" aria-label="服务列表">
+            <h2>服务目录</h2>
+            <div id="service-list" class="runbook-list"></div>
+          </aside>
+          <article class="panel" aria-live="polite">
+            <form id="service-form" class="runbook-editor" autocomplete="off">
+              <div class="detail-head">
+                <div class="detail-title">
+                  <h2>编辑服务</h2>
+                  <p id="service-status" class="muted" aria-live="polite">选择左侧服务或新建。</p>
+                </div>
+                <div class="actions-row">
+                  <button type="button" class="btn btn-danger" id="service-delete" disabled>删除</button>
+                  <button type="submit" class="btn btn-primary" id="service-save">保存并同步</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field">
+                  <span>服务名（小写字母/数字/._-）</span>
+                  <input id="service-name" type="text" maxlength="128" placeholder="payment-api" required>
+                </label>
+                <label class="field">
+                  <span>团队（可选）</span>
+                  <input id="service-team" type="text" maxlength="255">
+                </label>
+              </div>
+              <label class="field">
+                <span>负责人（逗号分隔，如 @payment-team）</span>
+                <input id="service-owners" type="text" maxlength="500" placeholder="@payment-team">
+              </label>
+              <div class="field">
+                <span>日志源路由（不勾选表示允许全部已启用源）</span>
+                <div id="service-log-sources" class="chips"></div>
+              </div>
+              <div class="form-row">
+                <h3>仓库映射</h3>
+                <button type="button" class="btn" id="service-repo-add">添加仓库</button>
+              </div>
+              <div id="service-repos" class="subform-list"></div>
+              <div class="form-row">
+                <h3>部署 Commit</h3>
+                <button type="button" class="btn" id="service-deploy-add">添加部署环境</button>
+              </div>
+              <div id="service-deploys" class="subform-list"></div>
+              <label class="field">
+                <span>Runbook 路径标记（可选，仅元数据）</span>
+                <input id="service-runbook" type="text" maxlength="512" placeholder="payment-api.md">
+              </label>
+              <p class="muted">保存会写入服务目录 YAML 并立即同步数据库；仓库会自动注册，可在「代码索引」页签触发索引。</p>
+            </form>
+          </article>
+        </div>
+      </section>
+
+      <section id="admin-pane-repos" class="admin-pane hidden" role="tabpanel">
+        <div class="toolbar">
+          <div class="filters">
+            <button type="button" class="btn" id="repo-refresh">刷新仓库与索引</button>
+          </div>
+          <span id="repo-count" class="muted" aria-live="polite"></span>
+        </div>
+        <div id="repo-list" class="repo-list"></div>
+      </section>
     </section>
   </main>
 

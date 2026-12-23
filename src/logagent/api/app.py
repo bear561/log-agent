@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from logagent import __version__
 from logagent.api.routes import (
+    admin,
     alerts,
     audit,
     catalog,
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
     app.include_router(alerts.router)
     app.include_router(incidents.router)
     app.include_router(knowledge.router)
+    app.include_router(admin.router)
     app.include_router(audit.router)
     app.include_router(catalog.router)
     app.include_router(repos.router)

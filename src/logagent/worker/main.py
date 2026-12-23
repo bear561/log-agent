@@ -135,7 +135,9 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
     deps = GraphDeps(
         router=router,
         sources=build_registry(
-            settings, service_router=catalog_source_router(session_scope)
+            settings,
+            service_router=catalog_source_router(session_scope),
+            tenant_id=run["tenant_id"],
         ),
         settings=settings,
         code=build_code_services(

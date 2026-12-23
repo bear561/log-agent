@@ -49,7 +49,9 @@ def _select_source(
         if not target:
             raise typer.BadParameter("file 源需要 --path 或 LOGAGENT_FILE_SOURCE_PATH")
         return FileSource(target)
-    return build_registry(settings).get(name)
+    return build_registry(
+        settings, tenant_id=settings.default_tenant
+    ).get(name)
 
 
 def _print_events(events: list[LogEvent]) -> None:
@@ -137,7 +139,7 @@ def search(
 def sources() -> None:
     """列出当前配置的日志源。"""
     settings = get_settings()
-    registry = build_registry(settings)
+    registry = build_registry(settings, tenant_id=settings.default_tenant)
 
     async def run() -> None:
         for log_source in registry.all():
@@ -196,7 +198,9 @@ def chat(
         deps = GraphDeps(
             router=router,
             sources=build_registry(
-                settings, service_router=catalog_source_router(session_scope)
+                settings,
+                service_router=catalog_source_router(session_scope),
+                tenant_id=settings.default_tenant,
             ),
             settings=settings,
             code=build_code_services(

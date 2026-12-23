@@ -40,6 +40,20 @@ def test_console_assets_csp_and_api_usage():
             'id="runbook-content"',
             'id="runbook-save"',
             'id="runbook-delete"',
+            'id="tab-admin"',
+            'id="view-admin"',
+            'id="admin-pane-sources"',
+            'id="admin-pane-services"',
+            'id="admin-pane-repos"',
+            'id="source-form"',
+            'id="source-list"',
+            'id="source-test"',
+            'id="service-form"',
+            'id="service-list"',
+            'id="service-repos"',
+            'id="service-deploys"',
+            'id="service-log-sources"',
+            'id="repo-list"',
         ):
             assert marker in text, marker
 
@@ -59,6 +73,11 @@ def test_console_assets_csp_and_api_usage():
             "/v1/chat",
             "/v1/knowledge/runbooks",
             "/v1/knowledge/runbooks/${encodeURIComponent(name)}",
+            "/v1/admin/sources",
+            "/v1/admin/sources/test",
+            "/v1/admin/services",
+            "/v1/admin/repos",
+            "/v1/repos/${encodeURIComponent(repoId)}/index",
             "X-Tenant-Id",
             "Authorization",
             "sessionStorage",
@@ -74,6 +93,14 @@ def test_console_assets_csp_and_api_usage():
             'method: "PUT"',
             'method: "DELETE"',
             "TextEncoder",
+            "loadAdminSources",
+            "saveAdminSource",
+            "testAdminSource",
+            "loadAdminServices",
+            "saveAdminService",
+            "loadAdminRepos",
+            "triggerRepoIndex",
+            "switchAdminPane",
         ):
             assert marker in script, marker
 
@@ -83,6 +110,8 @@ def test_console_assets_csp_and_api_usage():
         assert "prefers-color-scheme" in css.text
         assert "--accent" in css.text
         assert "url(" not in css.text
+        for style in (".subtab", ".subform-row", ".repo-card"):
+            assert style in css.text, style
 
         redirect = client.get("/console", follow_redirects=False)
         assert redirect.status_code in (200, 307, 308)
