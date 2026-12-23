@@ -36,6 +36,7 @@ def make_log_analyst_node(deps: GraphDeps):
             registry=deps.sources,
             settings=deps.settings,
             now=deps.now,
+            service=state.get("service"),
         )
         return await run_react_analyst(
             deps=deps,

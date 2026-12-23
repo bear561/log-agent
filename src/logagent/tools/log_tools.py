@@ -104,10 +104,40 @@ def _event_evidence(
     )
 
 
-def _resolve_sources(ctx: ToolContext, name: str | None, service: str | None) -> list[LogSource]:
+def _allowed_sources(
+    ctx: ToolContext, service: str | None = None
+) -> list[LogSource]:
+    target = ctx.service or service
+    if target:
+        return ctx.registry.resolve(target, tenant_id=ctx.tenant_id)
+    return ctx.registry.all()
+
+
+def _source_names(sources: list[LogSource]) -> dict[str, LogSource]:
+    return {source.name: source for source in sources}
+
+
+def _resolve_named_source(
+    ctx: ToolContext, name: str, service: str | None = None
+) -> LogSource:
+    allowed = _source_names(_allowed_sources(ctx, service))
+    if name in allowed:
+        return allowed[name]
+    target = ctx.service or service
+    if target:
+        available = ", ".join(sorted(allowed)) or "<空>"
+        raise ValueError(
+            f"日志源 '{name}' 不在当前服务可用范围（可用: {available}）"
+        )
+    return ctx.registry.get(name)
+
+
+def _resolve_sources(
+    ctx: ToolContext, name: str | None, service: str | None
+) -> list[LogSource]:
     if name:
-        return [ctx.registry.get(name)]
-    return ctx.registry.resolve(service, tenant_id=ctx.tenant_id)
+        return [_resolve_named_source(ctx, name, service)]
+    return _allowed_sources(ctx, service)
 
 
 async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:
@@ -147,7 +177,11 @@ async def _search(args: LogSearchArgs, ctx: ToolContext) -> ToolResult:
 
 async def _aggregate(args: LogAggregateArgs, ctx: ToolContext) -> ToolResult:
     query, notes = _build_query(args, ctx, ctx.settings.max_query_limit)
-    source = ctx.registry.get(args.source)
+    source = _resolve_named_source(
+        ctx,
+        args.source,
+        args.services[0] if args.services else None,
+    )
     if not source.capabilities().aggregate:
         return ToolResult(
             ok=False,
@@ -178,7 +212,7 @@ async def _aggregate(args: LogAggregateArgs, ctx: ToolContext) -> ToolResult:
 
 
 async def _fields(args: LogFieldsArgs, ctx: ToolContext) -> ToolResult:
-    source = ctx.registry.get(args.source)
+    source = _resolve_named_source(ctx, args.source)
     fields = await source.fields(args.service)
     lines = [f"{field.name} ({field.type})" for field in fields]
     return ToolResult(content="可用字段:\n" + ("\n".join(lines) or "<无 schema 信息>"))
@@ -186,7 +220,7 @@ async def _fields(args: LogFieldsArgs, ctx: ToolContext) -> ToolResult:
 
 async def _list_sources(_: None, ctx: ToolContext) -> ToolResult:
     lines: list[str] = []
-    for source in ctx.registry.all():
+    for source in _allowed_sources(ctx):
         caps = source.capabilities()
         lines.append(
             f"{source.name}: search={caps.search} aggregate={caps.aggregate} "

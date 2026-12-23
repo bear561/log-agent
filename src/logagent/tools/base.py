@@ -46,6 +46,7 @@ class ToolContext:
         code: CodeServices | None = None,
         evidence_prefix: str = "ev",
         knowledge: KnowledgeServices | None = None,
+        service: str | None = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.registry = registry
@@ -53,6 +54,7 @@ class ToolContext:
         self.now = now
         self.code = code
         self.knowledge = knowledge
+        self.service = service
         self.evidence_prefix = evidence_prefix or "ev"
         self._evidence_counter = 0
 

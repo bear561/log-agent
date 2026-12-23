@@ -20,6 +20,15 @@ from logagent.models.incident import Evidence
 from logagent.prompts import load_prompt
 from logagent.tools.base import ToolContext, ToolRegistry
 
+_CODE_STOP_REASONS = frozenset(
+    {
+        "code_not_configured",
+        "no_catalog_deploys",
+        "no_service_repos",
+        "no_deploy_commit",
+    }
+)
+
 
 def _remaining_tool_calls(state: AgentState) -> int:
     budget = state["budget"]
@@ -58,6 +67,9 @@ async def run_react_analyst(
     collected: list[Evidence] = []
     errors: list[NodeError] = []
     executed_calls: dict[str, str] = {}
+    empty_knowledge_results = 0
+    node_tool_calls = 0
+    tool_call_cap = max(1, int(deps.settings.analyst_max_tool_calls))
     emit({"type": "progress", "node": node_name, "detail": start_detail})
 
     for _step in range(deps.settings.analyst_max_steps):
@@ -106,6 +118,9 @@ async def run_react_analyst(
                 )
             )
             cached = executed_calls.get(call_key)
+            if cached is None and node_tool_calls >= tool_call_cap:
+                stopped = True
+                break
             emit(
                 {
                     "type": "tool_call",
@@ -139,6 +154,7 @@ async def run_react_analyst(
                     )
                 )
                 continue
+            node_tool_calls += 1
             budget.record_tool_calls()
             result = await tools.execute(call.name, call.arguments, ctx)
             executed_calls[call_key] = result.content
@@ -166,9 +182,25 @@ async def run_react_analyst(
                     content=result.content,
                 )
             )
-            if result.degraded and result.reason == "code_not_configured":
+            if (
+                node_name == "code_analyst"
+                and result.degraded
+                and result.reason in _CODE_STOP_REASONS
+            ):
                 stopped = True
                 break
+            if node_name == "knowledge_analyst":
+                if (
+                    result.ok
+                    and not result.degraded
+                    and not result.evidence
+                ):
+                    empty_knowledge_results += 1
+                    if empty_knowledge_results >= 2:
+                        stopped = True
+                        break
+                elif result.evidence:
+                    empty_knowledge_results = 0
         if stopped:
             break
     else:

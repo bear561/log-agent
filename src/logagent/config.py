@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     agent_max_tokens: int = 60_000
     agent_max_wall_seconds: int = 300
     analyst_max_steps: int = 8
+    analyst_max_tool_calls: int = 6
     agent_search_limit: int = 50
 
     # 编排

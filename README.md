@@ -135,6 +135,7 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_AGENT_MAX_TOKENS` | `60000` | 单次运行 token 预算 |
 | `LOGAGENT_AGENT_MAX_WALL_SECONDS` | `300` | 单次运行墙钟预算 |
 | `LOGAGENT_ANALYST_MAX_STEPS` | `8` | 取证分析员 ReAct 步数上限 |
+| `LOGAGENT_ANALYST_MAX_TOOL_CALLS` | `6` | 单个分析员一次运行最多执行的工具调用数（避免占满全局工具预算） |
 | `LOGAGENT_CHECKPOINTER` | `postgres` | 图检查点存储；`memory` 用于无 Postgres 的本地演示 |
 | `LOGAGENT_WEBHOOK_SECRET` | 空 | 入站 Webhook HMAC 密钥；生产必填，开发留空会跳过签名并记审计 |
 | `LOGAGENT_WEBHOOK_SIGNATURE_TOLERANCE_SECONDS` | `300` | 签名时间戳允许偏差 |
@@ -629,6 +630,7 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 - **共享上下文**：三个分析员（log/code/knowledge）在前后轮都能拿到 `verification_hints`、`existing_evidence`（已合并证据的 id/kind/locator 摘要，最多 40 条）与 `previous_hypotheses`，补充取证时避免重复查询与偏离既有假设。
 - **Critic 驱动按需重调度**：验证回边需要补充取证时，按证据缺口（缺失该类型证据）与 `verification_hints` 领域关键词选择分析员子集；未配置的 `code_analyst`/`knowledge_analyst` 不再被调度；无匹配时回退全部可用分析员。
 - **重复工具调用去重**：同一分析员 ReAct 循环内完全相同的工具名 + 规范化参数只执行一次，后续重复调用复用上次工具输出，不重复消耗工具调用预算、不重复产出证据，`tool_result` 事件带 `cached=true`。
+- **预算公平与配置缺口快速收敛**：单个分析员工具调用上限 `LOGAGENT_ANALYST_MAX_TOOL_CALLS`（默认 6）；服务目录已有条目但缺仓库/部署映射时 `code_analyst` 直接跳过，`code_analyst` 遇到 `no_catalog_deploys` / `no_service_repos` / `no_deploy_commit` 立即停止；`knowledge_analyst` 连续 2 次空检索停止；日志工具按服务目录 `log_sources` 强制限定可访问源（显式指定 `source` 也不能越界）。
 
 ### 统一管理端（系统配置）
 

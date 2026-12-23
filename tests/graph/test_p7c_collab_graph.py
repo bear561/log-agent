@@ -24,6 +24,8 @@ from logagent.graph import (
     run_config,
 )
 from logagent.graph.build import select_analysts_for_retry
+from logagent.graph.nodes.analyst import run_react_analyst
+from logagent.graph.nodes.code_analyst import make_code_analyst_node
 from logagent.knowledge.services import KnowledgeServices
 from logagent.llm.base import LLMResponse, ToolCall, Usage
 from logagent.models.incident import (
@@ -33,8 +35,11 @@ from logagent.models.incident import (
     IncidentReport,
 )
 from logagent.models.log import LogEvent
+from logagent.repos.services import CodeServices
 from logagent.sources.fake import FakeSource
 from logagent.sources.registry import SourceRegistry
+from logagent.storage.models import Service
+from logagent.tools.base import Tool, ToolContext, ToolRegistry, ToolResult
 
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 
@@ -529,3 +534,183 @@ async def test_duplicate_tool_call_reused_without_extra_budget(tmp_path):
     report = values["report"]
     assert isinstance(report, IncidentReport)
     assert report.evidence
+
+
+async def test_code_analyst_stops_after_fatal_config_degradation(tmp_path):
+    settings = _settings(tmp_path)
+    calls = 0
+
+    async def degraded_code(args, ctx):
+        nonlocal calls
+        calls += 1
+        return ToolResult(
+            ok=True,
+            degraded=True,
+            reason="no_catalog_deploys",
+            content="未找到服务目录部署记录",
+        )
+
+    tools = ToolRegistry(
+        [
+            Tool(
+                name="code_search",
+                description="degraded code search",
+                handler=degraded_code,
+            )
+        ]
+    )
+    router = RoutingRouter(
+        {
+            "code_analyst": [
+                LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="code_search",
+                            arguments={"query": "payment timeout"},
+                        )
+                    ],
+                    usage=Usage(tokens_in=10, tokens_out=5),
+                ),
+                _text("不应该被消费"),
+            ]
+        }
+    )
+    deps = GraphDeps(
+        router=router,  # type: ignore[arg-type]
+        sources=SourceRegistry(),
+        settings=settings,
+        now=lambda: NOW,
+    )
+    state = _alert_state(settings)
+    result = await run_react_analyst(
+        deps=deps,
+        state=state,  # type: ignore[arg-type]
+        node_name="code_analyst",
+        prompt_name="code_analyst",
+        tools=tools,
+        ctx=ToolContext(
+            tenant_id="t1",
+            registry=SourceRegistry(),
+            settings=settings,
+            now=lambda: NOW,
+        ),
+        start_detail="",
+        context={},
+    )
+    assert calls == 1
+    assert len(router.calls) == 1
+    assert state["budget"].tool_calls_used == 1
+    assert result["pending_evidence"] == []
+    assert "code_degraded" in state["budget"].degraded_flags
+
+
+async def test_knowledge_analyst_stops_after_two_empty_searches(tmp_path):
+    settings = _settings(tmp_path)
+    searches: list[str] = []
+
+    async def empty_search(args, ctx):
+        del args, ctx
+        searches.append("search")
+        return ToolResult(ok=True, content="未找到匹配 runbook。", evidence=[])
+
+    tools = ToolRegistry(
+        [
+            Tool(
+                name="runbook_search",
+                description="empty runbook search",
+                handler=empty_search,
+                args_model=None,
+            )
+        ]
+    )
+    router = RoutingRouter(
+        {
+            "knowledge_analyst": [
+                LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="k1",
+                            name="runbook_search",
+                            arguments={"query": "first query"},
+                        )
+                    ],
+                    usage=Usage(tokens_in=10, tokens_out=5),
+                ),
+                LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="k2",
+                            name="runbook_search",
+                            arguments={"query": "second query"},
+                        )
+                    ],
+                    usage=Usage(tokens_in=10, tokens_out=5),
+                ),
+                _text("不应该被消费"),
+            ]
+        }
+    )
+    deps = GraphDeps(
+        router=router,  # type: ignore[arg-type]
+        sources=SourceRegistry(),
+        settings=settings,
+        now=lambda: NOW,
+    )
+    state = _alert_state(settings)
+    result = await run_react_analyst(
+        deps=deps,
+        state=state,  # type: ignore[arg-type]
+        node_name="knowledge_analyst",
+        prompt_name="knowledge_analyst",
+        tools=tools,
+        ctx=ToolContext(
+            tenant_id="t1",
+            registry=SourceRegistry(),
+            settings=settings,
+            now=lambda: NOW,
+        ),
+        start_detail="",
+        context={},
+    )
+    assert len(searches) == 2
+    assert len(router.calls) == 2
+    assert state["budget"].tool_calls_used == 2
+    assert result["pending_evidence"] == []
+
+
+async def test_code_analyst_skips_service_without_repo_or_deploy_mapping(
+    tmp_path, session_factory, session_scope_factory
+):
+    with session_factory() as session:
+        session.add(
+            Service(
+                tenant_id="t1",
+                name="payment-api",
+                is_active=True,
+                entry={
+                    "service": "payment-api",
+                    "repos": [],
+                    "deploys": {},
+                },
+            )
+        )
+        session.commit()
+    settings = _settings(tmp_path)
+    code = CodeServices(
+        settings=settings,
+        session_scope=session_scope_factory,
+        enqueue_index=lambda *args: None,  # type: ignore[arg-type]
+    )
+    deps = GraphDeps(
+        router=DummyRouter(),  # type: ignore[arg-type]
+        sources=SourceRegistry(),
+        settings=settings,
+        now=lambda: NOW,
+        code=code,
+    )
+    state = _alert_state(settings)
+    node = make_code_analyst_node(deps)
+    result = await node(state)  # type: ignore[arg-type]
+    assert result == {"pending_evidence": [], "errors": []}
+    assert state["budget"].tool_calls_used == 0
