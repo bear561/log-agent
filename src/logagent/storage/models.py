@@ -374,6 +374,33 @@ class ChangeEvent(Base):
     )
 
 
+class LogSourceConfig(Base, TimestampMixin):
+    __tablename__ = "log_source_configs"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "name",
+            name="uq_log_source_configs_tenant_name",
+        ),
+        Index(
+            "ix_log_source_configs_tenant_enabled",
+            "tenant_id",
+            "enabled",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=new_id
+    )
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    config: Mapped[dict] = mapped_column(JSONType, nullable=False)
+
+
 class LogCluster(Base, TimestampMixin):
     __tablename__ = "log_clusters"
     __table_args__ = (
@@ -562,6 +589,7 @@ __all__ = [
     "IncidentFeedback",
     "KnowledgeCase",
     "LogCluster",
+    "LogSourceConfig",
     "NotificationDelivery",
     "Repo",
     "RepoCommit",

@@ -225,6 +225,70 @@ ul.plain li { margin-bottom: 2px; }
 .runbook-editor .field input { max-width: 520px; }
 .runbook-content { min-height: 360px; font-family: var(--mono); font-size: 13px; line-height: 1.5; }
 .runbook-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+
+.subtabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.subtab {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.subtab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.admin-pane.hidden { display: none !important; }
+.check-field { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 7px; }
+.check-field input { min-height: 0; }
+fieldset.source-kind-fields {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+fieldset.source-kind-fields legend { padding: 0 6px; font-size: 12px; color: var(--muted); }
+fieldset.source-kind-fields.hidden { display: none !important; }
+.chips label.check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--surface-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.chips label.check-chip input { min-height: 0; padding: 0; }
+.form-row h3 { flex: 1 1 auto; margin: 0; }
+.subform-list { display: flex; flex-direction: column; gap: 8px; }
+.subform-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  align-items: end;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 8px;
+  background: var(--surface-2);
+}
+.subform-row .field span { font-size: 11px; }
+.subform-row .btn { align-self: end; }
+.repo-list { display: flex; flex-direction: column; gap: 12px; }
+.repo-card h2 { overflow-wrap: anywhere; }
+.commit-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.commit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--surface-2);
+}
+.commit-row pre.excerpt { width: 100%; }
 .status-line { margin: 12px 2px; color: var(--muted); font-size: 13px; min-height: 20px; }
 .chat-result { display: flex; flex-direction: column; gap: 10px; }
 .answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }

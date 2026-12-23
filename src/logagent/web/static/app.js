@@ -14,6 +14,17 @@ const state = {
   runbooks: [],
   selectedRunbook: null,
   runbookBusy: false,
+  adminPane: "sources",
+  adminSources: [],
+  adminRegistered: [],
+  selectedSourceId: null,
+  sourceBusy: false,
+  adminServices: [],
+  selectedService: null,
+  serviceBusy: false,
+  adminRepos: [],
+  repoPolls: 0,
+  repoTimer: null,
 };
 
 function storageGet(key) {
@@ -128,7 +139,9 @@ function switchView(view) {
   $("#view-incidents").classList.toggle("hidden", view !== "incidents");
   $("#view-chat").classList.toggle("hidden", view !== "chat");
   $("#view-runbooks").classList.toggle("hidden", view !== "runbooks");
+  $("#view-admin").classList.toggle("hidden", view !== "admin");
   if (view === "runbooks") loadRunbooks();
+  if (view === "admin") switchAdminPane(state.adminPane || "sources");
 }
 
 async function loadIncidents() {
@@ -841,6 +854,886 @@ async function deleteRunbook() {
   }
 }
 
+const SOURCE_FIELD_IDS = [
+  "source-file-path",
+  "source-file-default_service",
+  "source-file-encoding",
+  "source-loki-base_url",
+  "source-loki-tenant_id",
+  "source-loki-token",
+  "source-loki-timeout_seconds",
+  "source-loki-max_range_hours",
+  "source-clickhouse-url",
+  "source-clickhouse-database",
+  "source-clickhouse-table",
+  "source-clickhouse-user",
+  "source-clickhouse-password",
+  "source-clickhouse-timeout_seconds",
+  "source-clickhouse-max_range_hours",
+  "source-es-url",
+  "source-es-index",
+  "source-es-user",
+  "source-es-password",
+  "source-es-api_key",
+  "source-es-timeout_seconds",
+  "source-es-max_range_hours",
+  "source-es-timestamp_field",
+  "source-es-service_field",
+  "source-es-level_field",
+  "source-es-message_field",
+];
+
+const SECRET_PLACEHOLDERS = {
+  "source-loki-token": "已保存，留空保持不变",
+  "source-clickhouse-password": "已保存，留空保持不变",
+  "source-es-password": "已保存，留空保持不变",
+  "source-es-api_key": "已保存，留空保持不变",
+};
+
+function inputField(field, value, placeholder = "", maxLength = 255) {
+  const input = el("input", {
+    type: "text",
+    placeholder,
+    maxlength: String(maxLength),
+  });
+  input.dataset.field = field;
+  input.value = value === null || value === undefined ? "" : String(value);
+  return input;
+}
+
+function selectField(field, value, options) {
+  const select = el("select");
+  select.dataset.field = field;
+  for (const [optionValue, label] of options) {
+    select.append(el("option", { value: optionValue, text: label }));
+  }
+  select.value = value || options[0][0];
+  return select;
+}
+
+function labeledControl(label, control) {
+  return el("label", { class: "field" }, el("span", { text: label }), control);
+}
+
+function rowValue(row, field) {
+  const node = row.querySelector(`[data-field="${field}"]`);
+  return node ? node.value.trim() : "";
+}
+
+function updateSourceKindVisibility() {
+  const kind = $("#source-kind").value;
+  for (const node of document.querySelectorAll(".source-kind-fields")) {
+    node.classList.toggle("hidden", node.dataset.kind !== kind);
+  }
+}
+
+function collectSourceConfig(kind) {
+  const config = {};
+  if (kind === "file") {
+    const path = $("#source-file-path").value.trim();
+    if (!path) throw new Error("请填写日志文件路径");
+    config.path = path;
+    const service = $("#source-file-default_service").value.trim();
+    const encoding = $("#source-file-encoding").value.trim();
+    if (service) config.default_service = service;
+    if (encoding) config.encoding = encoding;
+    return config;
+  }
+  if (kind === "loki") {
+    config.base_url = $("#source-loki-base_url").value.trim();
+    const tenant = $("#source-loki-tenant_id").value.trim();
+    const token = $("#source-loki-token").value.trim();
+    if (tenant) config.tenant_id = tenant;
+    if (token) config.token = token;
+    putOptionalNumber(config, "timeout_seconds", "#source-loki-timeout_seconds");
+    putOptionalNumber(config, "max_range_hours", "#source-loki-max_range_hours");
+    return config;
+  }
+  if (kind === "clickhouse") {
+    config.url = $("#source-clickhouse-url").value.trim();
+    for (const field of ["database", "table", "user"]) {
+      const value = $(`#source-clickhouse-${field}`).value.trim();
+      if (value) config[field] = value;
+    }
+    const password = $("#source-clickhouse-password").value.trim();
+    if (password) config.password = password;
+    putOptionalNumber(
+      config,
+      "timeout_seconds",
+      "#source-clickhouse-timeout_seconds",
+    );
+    putOptionalNumber(
+      config,
+      "max_range_hours",
+      "#source-clickhouse-max_range_hours",
+    );
+    return config;
+  }
+  config.url = $("#source-es-url").value.trim();
+  for (const field of ["index", "user", "timestamp_field", "service_field", "level_field", "message_field"]) {
+    const value = $(`#source-es-${field}`).value.trim();
+    if (value) config[field] = value;
+  }
+  for (const secret of ["password", "api_key"]) {
+    const value = $(`#source-es-${secret}`).value.trim();
+    if (value) config[secret] = value;
+  }
+  putOptionalNumber(config, "timeout_seconds", "#source-es-timeout_seconds");
+  putOptionalNumber(config, "max_range_hours", "#source-es-max_range_hours");
+  return config;
+}
+
+function putOptionalNumber(config, key, selector) {
+  const raw = $(selector).value.trim();
+  if (!raw) return;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`${key} 必须是数字`);
+  config[key] = value;
+}
+
+function setSourceBusy(busy) {
+  state.sourceBusy = busy;
+  $("#source-save").disabled = busy;
+  $("#source-new").disabled = busy;
+  $("#source-refresh").disabled = busy;
+  $("#source-test").disabled = busy;
+  $("#source-delete").disabled = busy || !state.selectedSourceId;
+}
+
+function renderAdminSourceList() {
+  const container = $("#source-list");
+  if (!container) return;
+  container.replaceChildren();
+  if (!state.adminSources.length) {
+    container.append(
+      el("p", { class: "muted", text: "暂无管理端日志源配置。" }),
+    );
+    return;
+  }
+  for (const item of state.adminSources) {
+    const target =
+      item.config.path || item.config.base_url || item.config.url || "";
+    container.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: `runbook-item${item.id === state.selectedSourceId ? " active" : ""}`,
+          onClick: () => selectAdminSource(item.id),
+        },
+        el("span", { class: "runbook-name", text: item.name }),
+        el(
+          "span",
+          { class: "incident-meta" },
+          badge(item.kind, item.kind),
+          badge(item.enabled ? "启用" : "停用", item.enabled ? "analyzed" : "closed"),
+          el("span", { text: target }),
+        ),
+      ),
+    );
+  }
+}
+
+function fillSourceForm(source, status) {
+  state.selectedSourceId = source ? source.id : null;
+  for (const id of SOURCE_FIELD_IDS) {
+    $(`#${id}`).value = "";
+  }
+  for (const [id, text] of Object.entries(SECRET_PLACEHOLDERS)) {
+    $(`#${id}`).placeholder = text.replace("已保存，", "可选，");
+  }
+  if (!source) {
+    $("#source-name").value = "";
+    $("#source-kind").value = "file";
+    $("#source-enabled").checked = true;
+  } else {
+    $("#source-name").value = source.name;
+    $("#source-kind").value = source.kind;
+    $("#source-enabled").checked = Boolean(source.enabled);
+    const cfg = source.config || {};
+    const set = (id, value) => {
+      if (value !== null && value !== undefined) $(`#${id}`).value = String(value);
+    };
+    if (source.kind === "file") {
+      set("source-file-path", cfg.path);
+      set("source-file-default_service", cfg.default_service);
+      set("source-file-encoding", cfg.encoding);
+    } else if (source.kind === "loki") {
+      set("source-loki-base_url", cfg.base_url);
+      set("source-loki-tenant_id", cfg.tenant_id);
+      set("source-loki-timeout_seconds", cfg.timeout_seconds);
+      set("source-loki-max_range_hours", cfg.max_range_hours);
+      if (cfg.token_configured) {
+        $("#source-loki-token").placeholder = SECRET_PLACEHOLDERS["source-loki-token"];
+      }
+    } else if (source.kind === "clickhouse") {
+      set("source-clickhouse-url", cfg.url);
+      set("source-clickhouse-database", cfg.database);
+      set("source-clickhouse-table", cfg.table);
+      set("source-clickhouse-user", cfg.user);
+      set("source-clickhouse-timeout_seconds", cfg.timeout_seconds);
+      set("source-clickhouse-max_range_hours", cfg.max_range_hours);
+      if (cfg.password_configured) {
+        $("#source-clickhouse-password").placeholder =
+          SECRET_PLACEHOLDERS["source-clickhouse-password"];
+      }
+    } else {
+      set("source-es-url", cfg.url);
+      set("source-es-index", cfg.index);
+      set("source-es-user", cfg.user);
+      set("source-es-timeout_seconds", cfg.timeout_seconds);
+      set("source-es-max_range_hours", cfg.max_range_hours);
+      set("source-es-timestamp_field", cfg.timestamp_field);
+      set("source-es-service_field", cfg.service_field);
+      set("source-es-level_field", cfg.level_field);
+      set("source-es-message_field", cfg.message_field);
+      if (cfg.password_configured) {
+        $("#source-es-password").placeholder = SECRET_PLACEHOLDERS["source-es-password"];
+      }
+      if (cfg.api_key_configured) {
+        $("#source-es-api_key").placeholder = SECRET_PLACEHOLDERS["source-es-api_key"];
+      }
+    }
+  }
+  updateSourceKindVisibility();
+  setSourceBusy(false);
+  $("#source-status").textContent =
+    status || (source ? `已加载 ${source.name}。` : "新建日志源：填写配置后保存。");
+  renderAdminSourceList();
+}
+
+function resetSourceForm(message) {
+  fillSourceForm(null, message || "选择左侧日志源或新建。");
+}
+
+async function loadAdminSources() {
+  const summary = $("#source-registered");
+  if (summary) summary.textContent = "加载中…";
+  try {
+    const data = await api("/v1/admin/sources");
+    state.adminSources = data.sources || [];
+    state.adminRegistered = data.registered || [];
+    if (summary) {
+      summary.textContent = state.adminRegistered.length
+        ? `生效中：${state.adminRegistered.map((item) => `${item.name}(${item.origin})`).join("、")}`
+        : "生效中：无";
+    }
+    if (
+      state.selectedSourceId &&
+      !state.adminSources.some((item) => item.id === state.selectedSourceId)
+    ) {
+      state.selectedSourceId = null;
+      setSourceBusy(state.sourceBusy);
+    }
+    renderAdminSourceList();
+  } catch (error) {
+    if (summary) summary.textContent = "加载失败";
+    toast(`加载日志源失败：${error.message}`, true);
+  }
+}
+
+function selectAdminSource(id) {
+  if (state.sourceBusy) return;
+  const source = state.adminSources.find((item) => item.id === id);
+  if (source) fillSourceForm(source, `已加载 ${source.name}。`);
+}
+
+function startNewSource() {
+  if (state.sourceBusy) return;
+  resetSourceForm("新建日志源：填写配置后保存；保存后立即用于新分析。");
+  $("#source-name").focus();
+}
+
+function sourceRequestPayload() {
+  const kind = $("#source-kind").value;
+  return {
+    name: $("#source-name").value.trim(),
+    kind,
+    enabled: $("#source-enabled").checked,
+    config: collectSourceConfig(kind),
+  };
+}
+
+async function saveAdminSource(event) {
+  event.preventDefault();
+  if (state.sourceBusy) return;
+  let payload;
+  try {
+    payload = sourceRequestPayload();
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
+  if (!payload.name) {
+    toast("请填写日志源名称", true);
+    return;
+  }
+  const updating = Boolean(state.selectedSourceId);
+  setSourceBusy(true);
+  try {
+    const saved = updating
+      ? await api(`/v1/admin/sources/${encodeURIComponent(state.selectedSourceId)}`, {
+          method: "PUT",
+          body: payload,
+        })
+      : await api("/v1/admin/sources", { method: "POST", body: payload });
+    toast(updating ? "日志源已更新" : "日志源已创建");
+    await loadAdminSources();
+    const fresh = state.adminSources.find((item) => item.id === saved.id);
+    fillSourceForm(fresh || saved, `已保存 ${saved.name}；新分析/查询立即生效。`);
+    setSourceBusy(false);
+  } catch (error) {
+    $("#source-status").textContent = `保存失败：${error.message}`;
+    toast(`保存日志源失败：${error.message}`, true);
+  } finally {
+    setSourceBusy(false);
+  }
+}
+
+async function testAdminSource() {
+  if (state.sourceBusy) return;
+  let payload;
+  try {
+    payload = sourceRequestPayload();
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
+  setSourceBusy(true);
+  $("#source-status").textContent = "测试连接中…";
+  try {
+    const result = await api("/v1/admin/sources/test", {
+      method: "POST",
+      body: {
+        id: state.selectedSourceId,
+        name: payload.name || "test",
+        kind: payload.kind,
+        config: payload.config,
+      },
+    });
+    const text = result.healthy ? "连接正常" : "不可用";
+    $("#source-status").textContent = `测试结果：${text}（${result.message}）`;
+    toast(result.healthy ? "日志源连接正常" : "日志源不可用", !result.healthy);
+  } catch (error) {
+    $("#source-status").textContent = `测试失败：${error.message}`;
+    toast(`测试日志源失败：${error.message}`, true);
+  } finally {
+    setSourceBusy(false);
+  }
+}
+
+async function deleteAdminSource() {
+  const id = state.selectedSourceId;
+  if (!id || state.sourceBusy) return;
+  const name = $("#source-name").value.trim() || id;
+  if (!window.confirm(`确定删除日志源 ${name}？`)) return;
+  setSourceBusy(true);
+  try {
+    await api(`/v1/admin/sources/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    toast("日志源已删除");
+    state.selectedSourceId = null;
+    await loadAdminSources();
+    resetSourceForm("已删除，可选择其他日志源或新建。");
+  } catch (error) {
+    $("#source-status").textContent = `删除失败：${error.message}`;
+    toast(`删除日志源失败：${error.message}`, true);
+  } finally {
+    setSourceBusy(false);
+  }
+}
+
+function renderServiceLogSources(selectedNames) {
+  const container = $("#service-log-sources");
+  if (!container) return;
+  const chosen = new Set(selectedNames || []);
+  const names = [
+    ...new Set([
+      ...state.adminRegistered.map((item) => item.name),
+      ...chosen,
+    ]),
+  ].sort();
+  container.replaceChildren();
+  if (!names.length) {
+    container.append(
+      el("span", { class: "muted", text: "暂无可用日志源，请先在「日志源」页签创建。" }),
+    );
+    return;
+  }
+  for (const name of names) {
+    const checkbox = el("input", { type: "checkbox", value: name });
+    checkbox.checked = chosen.has(name);
+    container.append(
+      el(
+        "label",
+        { class: "check-chip" },
+        checkbox,
+        el("span", { text: name }),
+      ),
+    );
+  }
+}
+
+function selectedServiceLogSources() {
+  const names = [];
+  for (const node of document.querySelectorAll("#service-log-sources input[type='checkbox']")) {
+    if (node.checked) names.push(node.value);
+  }
+  return names;
+}
+
+function addRepoRow(data = {}) {
+  const row = el("div", { class: "subform-row repo-row" });
+  row.append(
+    labeledControl(
+      "Provider",
+      selectField("provider", data.provider || "generic", [
+        ["generic", "generic"],
+        ["github", "github"],
+        ["gitlab", "gitlab"],
+      ]),
+    ),
+    labeledControl(
+      "项目/仓库名",
+      inputField("project", data.project, "pay/payment-api", 255),
+    ),
+    labeledControl(
+      "URL（generic 必填）",
+      inputField("url", data.url, "本地仓库路径或远程 URL", 1024),
+    ),
+    labeledControl(
+      "语言（可选）",
+      inputField("language", data.language, "python", 32),
+    ),
+    labeledControl(
+      "路径前缀（可选）",
+      inputField("path_prefix", data.path_prefix, "", 512),
+    ),
+    labeledControl(
+      "凭据环境变量（可选）",
+      inputField("credential_env", data.credential_env, "GIT_TOKEN", 128),
+    ),
+    el("button", {
+      type: "button",
+      class: "btn btn-danger",
+      text: "移除",
+      onClick: () => row.remove(),
+    }),
+  );
+  $("#service-repos").append(row);
+}
+
+function addDeployRow(data = {}) {
+  const row = el("div", { class: "subform-row deploy-row" });
+  row.append(
+    labeledControl("环境（如 prod）", inputField("env", data.env, "prod", 32)),
+    labeledControl(
+      "Commit（7~40 位）",
+      inputField("commit", data.commit, "abcdef1234", 40),
+    ),
+    labeledControl(
+      "部署时间 ISO（可选）",
+      inputField("deployed_at", data.deployed_at, "2026-12-23T10:00:00Z", 64),
+    ),
+    labeledControl("部署人（可选）", inputField("by", data.by, "ci", 128)),
+    el("button", {
+      type: "button",
+      class: "btn btn-danger",
+      text: "移除",
+      onClick: () => row.remove(),
+    }),
+  );
+  $("#service-deploys").append(row);
+}
+
+function collectServiceRepos() {
+  const repos = [];
+  for (const row of document.querySelectorAll("#service-repos .repo-row")) {
+    const fields = [...row.querySelectorAll("[data-field]")];
+    if (!fields.some((node) => node.value.trim())) continue;
+    const project = rowValue(row, "project");
+    if (!project) throw new Error("请填写仓库项目名（project）");
+    const repo = {
+      provider: rowValue(row, "provider") || "generic",
+      project,
+    };
+    const url = rowValue(row, "url");
+    const language = rowValue(row, "language");
+    const pathPrefix = rowValue(row, "path_prefix");
+    const credentialEnv = rowValue(row, "credential_env");
+    if (url) repo.url = url;
+    if (language) repo.language = language;
+    if (pathPrefix) repo.path_prefix = pathPrefix;
+    if (credentialEnv) repo.credential_env = credentialEnv;
+    repos.push(repo);
+  }
+  return repos;
+}
+
+function collectServiceDeploys() {
+  const deploys = {};
+  for (const row of document.querySelectorAll("#service-deploys .deploy-row")) {
+    const env = rowValue(row, "env");
+    const commit = rowValue(row, "commit");
+    if (!env && !commit) continue;
+    if (!env || !commit) throw new Error("部署环境与 commit 必须同时填写");
+    if (!/^[0-9a-fA-F]{7,40}$/.test(commit)) {
+      throw new Error(`部署 ${env} 的 commit 必须是 7~40 位十六进制`);
+    }
+    if (deploys[env]) throw new Error(`部署环境重复：${env}`);
+    const entry = { commit };
+    const deployedAt = rowValue(row, "deployed_at");
+    const by = rowValue(row, "by");
+    if (deployedAt) entry.deployed_at = deployedAt;
+    if (by) entry.by = by;
+    deploys[env] = entry;
+  }
+  return deploys;
+}
+
+function collectServicePayload() {
+  return {
+    service: $("#service-name").value.trim(),
+    team: $("#service-team").value.trim() || null,
+    repos: collectServiceRepos(),
+    log_sources: selectedServiceLogSources(),
+    deploys: collectServiceDeploys(),
+    runbook: $("#service-runbook").value.trim() || null,
+    owners: $("#service-owners")
+      .value.split(",")
+      .map((item) => item.trim())
+      .filter(Boolean),
+  };
+}
+
+function renderAdminServiceList() {
+  const container = $("#service-list");
+  if (!container) return;
+  container.replaceChildren();
+  if (!state.adminServices.length) {
+    container.append(el("p", { class: "muted", text: "暂无服务。" }));
+    return;
+  }
+  for (const item of state.adminServices) {
+    const repoCount = (item.repos || []).length;
+    const logSources = (item.log_sources || []).join(", ") || "全部源";
+    container.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: `runbook-item${item.service === state.selectedService ? " active" : ""}`,
+          onClick: () => selectAdminService(item.service),
+        },
+        el("span", { class: "runbook-name", text: item.service }),
+        el(
+          "span",
+          { class: "incident-meta" },
+          el("span", { text: item.team || "-" }),
+          el("span", { text: `${repoCount} 仓库` }),
+          el("span", { text: logSources }),
+        ),
+      ),
+    );
+  }
+}
+
+function fillServiceForm(service, status) {
+  state.selectedService = service ? service.service : null;
+  $("#service-name").value = service ? service.service : "";
+  $("#service-name").disabled = Boolean(service);
+  $("#service-team").value = (service && service.team) || "";
+  $("#service-owners").value = (service && service.owners ? service.owners : []).join(", ");
+  $("#service-runbook").value = (service && service.runbook) || "";
+  $("#service-repos").replaceChildren();
+  for (const repo of (service && service.repos) || []) addRepoRow(repo);
+  $("#service-deploys").replaceChildren();
+  for (const [env, deploy] of Object.entries((service && service.deploys) || {})) {
+    addDeployRow({ env, ...deploy });
+  }
+  renderServiceLogSources((service && service.log_sources) || []);
+  setServiceBusy(false);
+  $("#service-status").textContent =
+    status || (service ? `已加载 ${service.service}。` : "选择左侧服务或新建。");
+  renderAdminServiceList();
+}
+
+function resetServiceForm(message) {
+  fillServiceForm(null, message || "选择左侧服务或新建。");
+}
+
+function setServiceBusy(busy) {
+  state.serviceBusy = busy;
+  $("#service-save").disabled = busy;
+  $("#service-new").disabled = busy;
+  $("#service-refresh").disabled = busy;
+  $("#service-delete").disabled = busy || !state.selectedService;
+  $("#service-repo-add").disabled = busy;
+  $("#service-deploy-add").disabled = busy;
+}
+
+async function loadAdminServices() {
+  const count = $("#service-count");
+  if (count) count.textContent = "加载中…";
+  try {
+    await loadAdminSources();
+    const data = await api("/v1/admin/services");
+    state.adminServices = data.services || [];
+    if (count) count.textContent = `共 ${state.adminServices.length} 个服务`;
+    renderAdminServiceList();
+    renderServiceLogSources(selectedServiceLogSources());
+    if (
+      state.selectedService &&
+      !state.adminServices.some((item) => item.service === state.selectedService)
+    ) {
+      resetServiceForm("当前服务不存在，可重新选择或新建。");
+    }
+  } catch (error) {
+    if (count) count.textContent = "加载失败";
+    toast(`加载服务目录失败：${error.message}`, true);
+  }
+}
+
+function selectAdminService(name) {
+  if (state.serviceBusy) return;
+  const service = state.adminServices.find((item) => item.service === name);
+  if (service) fillServiceForm(service, `已加载 ${service.service}。`);
+}
+
+function startNewService() {
+  if (state.serviceBusy) return;
+  resetServiceForm("新建服务：填写服务名、仓库映射与部署 commit 后保存。");
+  $("#service-name").focus();
+}
+
+async function saveAdminService(event) {
+  event.preventDefault();
+  if (state.serviceBusy) return;
+  let payload;
+  try {
+    payload = collectServicePayload();
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
+  if (!payload.service) {
+    toast("请填写服务名", true);
+    return;
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{0,127}$/.test(payload.service)) {
+    toast("服务名非法：需以小写字母或数字开头，仅含小写字母、数字、点、下划线、短横线", true);
+    return;
+  }
+  setServiceBusy(true);
+  try {
+    const result = await api(`/v1/admin/services/${encodeURIComponent(payload.service)}`, {
+      method: "PUT",
+      body: payload,
+    });
+    toast(result.created ? "服务已创建并同步" : "服务已更新并同步");
+    state.selectedService = result.service.service;
+    await loadAdminServices();
+    const fresh = state.adminServices.find(
+      (item) => item.service === result.service.service,
+    );
+    fillServiceForm(
+      fresh || result.service,
+      `已保存 ${result.service.service} 并同步服务目录。`,
+    );
+    await loadAdminRepos();
+  } catch (error) {
+    $("#service-status").textContent = `保存失败：${error.message}`;
+    toast(`保存服务失败：${error.message}`, true);
+  } finally {
+    setServiceBusy(false);
+  }
+}
+
+async function deleteAdminService() {
+  const name = state.selectedService;
+  if (!name || state.serviceBusy) return;
+  if (!window.confirm(`确定删除服务 ${name}？删除后该服务会被停用。`)) return;
+  setServiceBusy(true);
+  try {
+    await api(`/v1/admin/services/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+    toast("服务已删除并停用");
+    resetServiceForm("已删除，可选择其他服务或新建。");
+    await loadAdminServices();
+    await loadAdminRepos();
+  } catch (error) {
+    $("#service-status").textContent = `删除失败：${error.message}`;
+    toast(`删除服务失败：${error.message}`, true);
+  } finally {
+    setServiceBusy(false);
+  }
+}
+
+function renderAdminRepoList() {
+  const container = $("#repo-list");
+  if (!container) return;
+  container.replaceChildren();
+  if (!state.adminRepos.length) {
+    container.append(
+      el("p", {
+        class: "detail-empty",
+        text: "暂无仓库。请先在「服务与仓库」页签创建服务并配置仓库映射。",
+      }),
+    );
+    return;
+  }
+  for (const repo of state.adminRepos) {
+    const card = el("section", { class: "panel repo-card" });
+    const meta = [
+      badge(repo.provider, repo.provider),
+      el("span", { text: repo.url || "-" }),
+    ];
+    if (repo.path_prefix) meta.push(el("span", { text: `prefix=${repo.path_prefix}` }));
+    if (repo.default_language) meta.push(el("span", { text: `lang=${repo.default_language}` }));
+    if (repo.credential_env) meta.push(el("span", { text: `token_env=${repo.credential_env}` }));
+    const commitInput = el("input", {
+      type: "text",
+      placeholder: "commit sha（7~40 位十六进制）",
+      maxlength: "40",
+      "aria-label": `索引提交 ${repo.name}`,
+    });
+    const indexButton = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      text: "开始索引",
+      onClick: () => triggerRepoIndex(repo.id, commitInput.value),
+    });
+    card.append(
+      el(
+        "div",
+        { class: "detail-head" },
+        el(
+          "div",
+          { class: "detail-title" },
+          el("h2", { text: repo.name }),
+          el("div", { class: "incident-meta" }, ...meta),
+        ),
+        el("div", { class: "actions-row" }, commitInput, indexButton),
+      ),
+    );
+    const commits = repo.commits || [];
+    if (!commits.length) {
+      card.append(el("p", { class: "muted", text: "暂无索引记录。" }));
+    } else {
+      const list = el("div", { class: "commit-list" });
+      for (const commit of commits) {
+        const kind =
+          commit.status === "ready"
+            ? "analyzed"
+            : commit.status === "failed"
+              ? "wrong"
+              : commit.status;
+        const row = el(
+          "div",
+          { class: "commit-row" },
+          badge(commit.status, kind),
+          el("span", { class: "chip", text: commit.commit }),
+          el("span", {
+            class: "muted",
+            text: `symbols=${commit.symbol_count} chunks=${commit.chunk_count} embedded=${commit.embedded_count}`,
+          }),
+          commit.indexed_at
+            ? el("span", { class: "muted", text: formatTime(commit.indexed_at) })
+            : null,
+          commit.error
+            ? el("pre", { class: "excerpt", text: commit.error })
+            : null,
+        );
+        list.append(row);
+      }
+      card.append(list);
+    }
+    container.append(card);
+  }
+}
+
+function scheduleRepoPoll() {
+  window.clearTimeout(state.repoTimer);
+  if (state.repoPolls <= 0) return;
+  state.repoTimer = window.setTimeout(async () => {
+    state.repoPolls -= 1;
+    if (
+      $("#view-admin").classList.contains("hidden") ||
+      state.adminPane !== "repos"
+    ) {
+      return;
+    }
+    await loadAdminRepos();
+  }, 2500);
+}
+
+async function loadAdminRepos() {
+  const count = $("#repo-count");
+  if (count) count.textContent = "加载中…";
+  try {
+    const data = await api("/v1/admin/repos");
+    state.adminRepos = data.repos || [];
+    if (count) count.textContent = `共 ${state.adminRepos.length} 个仓库`;
+    renderAdminRepoList();
+    const active = state.adminRepos.some((repo) =>
+      (repo.commits || []).some(
+        (commit) => commit.status === "pending" || commit.status === "indexing",
+      ),
+    );
+    if (active && state.repoPolls > 0) {
+      scheduleRepoPoll();
+    } else if (!active) {
+      state.repoPolls = 0;
+    }
+  } catch (error) {
+    if (count) count.textContent = "加载失败";
+    $("#repo-list").replaceChildren(
+      el("p", { class: "muted", text: `无法加载仓库：${error.message}` }),
+    );
+    toast(`加载仓库列表失败：${error.message}`, true);
+  }
+}
+
+async function triggerRepoIndex(repoId, rawCommit) {
+  const commit = String(rawCommit || "").trim();
+  if (!/^[0-9a-fA-F]{7,40}$/.test(commit)) {
+    toast("请输入 7~40 位十六进制 commit", true);
+    return;
+  }
+  try {
+    const result = await api(`/v1/repos/${encodeURIComponent(repoId)}/index`, {
+      method: "POST",
+      body: { commit },
+    });
+    toast(
+      result.queued
+        ? "索引任务已入队，稍后自动刷新状态"
+        : "索引记录已创建但入队失败，请检查 Worker/Redis",
+      !result.queued,
+    );
+    state.repoPolls = 20;
+    await loadAdminRepos();
+  } catch (error) {
+    toast(`触发索引失败：${error.message}`, true);
+  }
+}
+
+function switchAdminPane(pane) {
+  state.adminPane = pane;
+  for (const button of document.querySelectorAll(".subtab")) {
+    button.classList.toggle("active", button.dataset.admin === pane);
+  }
+  for (const name of ["sources", "services", "repos"]) {
+    $(`#admin-pane-${name}`).classList.toggle("hidden", name !== pane);
+  }
+  window.clearTimeout(state.repoTimer);
+  if (pane === "sources") loadAdminSources();
+  else if (pane === "services") loadAdminServices();
+  else loadAdminRepos();
+}
+
 function initEventHandlers() {
   $("#connection-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -851,19 +1744,41 @@ function initEventHandlers() {
     state.selectedId = null;
     state.detail = null;
     state.runbookBusy = false;
+    state.sourceBusy = false;
+    state.serviceBusy = false;
+    state.selectedSourceId = null;
+    state.selectedService = null;
+    state.adminSources = [];
+    state.adminRegistered = [];
+    state.adminServices = [];
+    state.adminRepos = [];
+    state.repoPolls = 0;
+    window.clearTimeout(state.repoTimer);
     fillRunbookEditor({
       name: "",
       content: "",
       selected: false,
       status: "选择左侧文档或新建。",
     });
+    resetSourceForm("选择左侧日志源或新建。");
+    resetServiceForm("选择左侧服务或新建。");
+    $("#source-registered").textContent = "";
+    $("#service-count").textContent = "";
+    $("#repo-count").textContent = "";
+    renderAdminRepoList();
     toast(`连接已更新（tenant=${state.tenant}）`);
     loadIncidents();
     if (!$("#view-runbooks").classList.contains("hidden")) loadRunbooks();
+    if (!$("#view-admin").classList.contains("hidden")) {
+      switchAdminPane(state.adminPane || "sources");
+    }
   });
 
   for (const button of document.querySelectorAll(".tab")) {
     button.addEventListener("click", () => switchView(button.dataset.view));
+  }
+  for (const button of document.querySelectorAll(".subtab")) {
+    button.addEventListener("click", () => switchAdminPane(button.dataset.admin));
   }
   $("#status-filter").addEventListener("change", () => loadIncidents());
   $("#refresh-incidents").addEventListener("click", () => loadIncidents());
@@ -873,12 +1788,30 @@ function initEventHandlers() {
   $("#runbook-form").addEventListener("submit", saveRunbook);
   $("#runbook-delete").addEventListener("click", deleteRunbook);
   $("#runbook-content").addEventListener("input", updateRunbookBytes);
+  $("#source-new").addEventListener("click", startNewSource);
+  $("#source-refresh").addEventListener("click", () => loadAdminSources());
+  $("#source-form").addEventListener("submit", saveAdminSource);
+  $("#source-test").addEventListener("click", testAdminSource);
+  $("#source-delete").addEventListener("click", deleteAdminSource);
+  $("#source-kind").addEventListener("change", updateSourceKindVisibility);
+  $("#service-new").addEventListener("click", startNewService);
+  $("#service-refresh").addEventListener("click", () => loadAdminServices());
+  $("#service-form").addEventListener("submit", saveAdminService);
+  $("#service-delete").addEventListener("click", deleteAdminService);
+  $("#service-repo-add").addEventListener("click", () => addRepoRow());
+  $("#service-deploy-add").addEventListener("click", () => addDeployRow());
+  $("#repo-refresh").addEventListener("click", () => loadAdminRepos());
 }
 
 function init() {
   $("#tenant-input").value = state.tenant;
   $("#token-input").value = state.token;
   initEventHandlers();
+  updateSourceKindVisibility();
+  setSourceBusy(false);
+  setServiceBusy(false);
+  renderServiceLogSources([]);
+  renderAdminRepoList();
   loadIncidents();
 }
 

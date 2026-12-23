@@ -86,13 +86,16 @@ async def _execute_graph(
     *,
     router: ModelRouter,
     thread_id: str,
+    tenant_id: str,
     state: Any | None = None,
     resume: dict[str, Any] | None = None,
 ) -> Any | None:
     deps = GraphDeps(
         router=router,
         sources=build_registry(
-            settings, service_router=catalog_source_router(session_scope)
+            settings,
+            service_router=catalog_source_router(session_scope),
+            tenant_id=tenant_id,
         ),
         settings=settings,
         code=build_code_services(
@@ -179,7 +182,11 @@ async def analyze_incident(
     thread_id = f"incident:{incident_id}"
     try:
         snapshot = await _execute_graph(
-            settings, router=router, thread_id=thread_id, state=state
+            settings,
+            router=router,
+            thread_id=thread_id,
+            tenant_id=tenant_id,
+            state=state,
         )
         if snapshot is None:
             return
@@ -226,6 +233,7 @@ async def resume_incident_review(
             settings,
             router=router,
             thread_id=thread_id,
+            tenant_id=tenant_id,
             resume={"decision": decision, "comment": comment},
         )
         if snapshot is None:
