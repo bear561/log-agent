@@ -56,7 +56,7 @@ function el(tag, attrs = {}, ...children) {
     else if (key === "text") node.textContent = String(value);
     else if (key === "dataset") Object.assign(node.dataset, value);
     else if (key.startsWith("on") && typeof value === "function") {
-      node.addEventListener(key.slice(2), value);
+      node.addEventListener(key.slice(2).toLowerCase(), value);
     } else if (value === true) node.setAttribute(key, "");
     else node.setAttribute(key, String(value));
   }
@@ -662,7 +662,38 @@ function renderChatResult(run, runId) {
   );
   panel.append(el("p", { class: "answer-text", text: textBlock(answerObject.answer) }));
   panel.append(el("h3", { text: "引用证据" }));
-  panel.append(chips(answerObject.evidence_ids));
+  const citedIds = answerObject.evidence_ids || [];
+  const evidenceList = Array.isArray(run.evidence) ? run.evidence : [];
+  const evidenceById = new Map(evidenceList.map((item) => [item.id, item]));
+  if (!citedIds.length) {
+    panel.append(el("p", { class: "muted", text: "无" }));
+  } else if (evidenceList.length) {
+    for (const id of citedIds) {
+      const item = evidenceById.get(id);
+      if (!item) {
+        panel.append(chips([id]));
+        continue;
+      }
+      panel.append(
+        el(
+          "div",
+          { class: "evidence-card" },
+          el(
+            "div",
+            { class: "evidence-meta" },
+            el("span", { class: "chip", text: item.id || id }),
+            badge(item.kind || "-"),
+            el("span", { text: item.source || "-" }),
+          ),
+          el("div", { class: "evidence-locator", text: item.locator || "-" }),
+          item.excerpt ? el("pre", { class: "excerpt", text: item.excerpt }) : null,
+        ),
+      );
+    }
+  } else {
+    panel.append(chips(citedIds));
+    panel.append(el("p", { class: "muted", text: "该运行未保存证据详情（旧记录）。" }));
+  }
   panel.append(el("h3", { text: "后续建议" }));
   if (answerObject.follow_ups && answerObject.follow_ups.length) {
     panel.append(

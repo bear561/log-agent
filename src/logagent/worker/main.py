@@ -87,6 +87,7 @@ def _persist_result(
     tokens_in: int,
     tokens_out: int,
     error: str | None,
+    evidence: list[dict] | None = None,
 ) -> None:
     """持久化运行结果：状态、答案、证据、token 统计、模型与结束时间。"""
     with session_scope() as session:
@@ -95,6 +96,7 @@ def _persist_result(
             return
         run.status = status
         run.output = output
+        run.evidence = evidence
         run.tokens_in = tokens_in
         run.tokens_out = tokens_out
         run.error = error
@@ -155,6 +157,7 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
     status = "failed"
     error: str | None = None
     output: dict | None = None
+    evidence_output: list[dict] | None = None
     tokens_in = 0
     tokens_out = 0
     try:
@@ -171,6 +174,13 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
             budget = values.get("budget")
             tokens_in = budget.tokens_in if budget else 0
             tokens_out = budget.tokens_out if budget else 0
+            raw_evidence = values.get("evidence") or []
+            evidence_output = [
+                item.model_dump(mode="json")
+                if hasattr(item, "model_dump")
+                else dict(item)
+                for item in raw_evidence
+            ]
             if answer is not None:
                 output = answer.model_dump(mode="json")
                 status = "succeeded"
@@ -191,6 +201,7 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             error=error,
+            evidence=evidence_output,
         )
         ANALYSIS_RUNS.labels("chat", status).inc()
         job_try = ctx.get("job_try", 1)

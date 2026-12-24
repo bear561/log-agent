@@ -108,6 +108,9 @@ def test_console_assets_csp_and_api_usage():
             "triggerRepoIndex",
             "switchAdminPane",
             "setDirty",
+            'addEventListener(key.slice(2).toLowerCase()',
+            "该运行未保存证据详情（旧记录）",
+            "run.evidence",
         ):
             assert marker in script, marker
 

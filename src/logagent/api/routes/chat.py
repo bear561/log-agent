@@ -125,6 +125,7 @@ async def get_chat(
         "run_id": run.id,
         "status": run.status,
         "answer": run.output,
+        "evidence": run.evidence or [],
         "error": run.error,
         "tokens_in": run.tokens_in,
         "tokens_out": run.tokens_out,

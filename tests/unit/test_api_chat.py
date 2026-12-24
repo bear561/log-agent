@@ -102,6 +102,38 @@ def test_chat_queue_unavailable(client, monkeypatch):
     assert "队列不可用" in response.json()["detail"]
 
 
+def test_get_result_includes_evidence_details(client):
+    evidence = [
+        {
+            "id": "ev-0001",
+            "kind": "log",
+            "source": "my-local-app",
+            "locator": "my-local-app:my-local-app:12",
+            "excerpt": "2026-12-23T10:38:31+08:00 ERROR WebExceptionAdvice",
+            "query": None,
+            "score": None,
+        }
+    ]
+    with client.session_factory() as session:
+        run = AgentRun(
+            tenant_id="acme",
+            kind="chat",
+            status="succeeded",
+            input={"question": "q"},
+            output={"answer": "结论 [ev-0001]", "evidence_ids": ["ev-0001"]},
+            evidence=evidence,
+        )
+        session.add(run)
+        session.commit()
+        run_id = run.id
+
+    response = client.get(f"/v1/chat/{run_id}", headers={"X-Tenant-Id": "acme"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["evidence"] == evidence
+    assert body["answer"]["evidence_ids"] == ["ev-0001"]
+
+
 def test_get_result_tenant_isolation(client):
     with client.session_factory() as session:
         run = AgentRun(
@@ -118,6 +150,7 @@ def test_get_result_tenant_isolation(client):
     ok = client.get(f"/v1/chat/{run_id}", headers={"X-Tenant-Id": "acme"})
     assert ok.status_code == 200
     assert ok.json()["answer"]["answer"] == "结论"
+    assert ok.json()["evidence"] == []
 
     other = client.get(f"/v1/chat/{run_id}", headers={"X-Tenant-Id": "other"})
     assert other.status_code == 404

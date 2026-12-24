@@ -326,6 +326,7 @@ class AgentRun(Base):
     prompt_version: Mapped[str | None] = mapped_column(String(32))
     input: Mapped[dict | None] = mapped_column(JSONType)
     output: Mapped[dict | None] = mapped_column(JSONType)
+    evidence: Mapped[list | None] = mapped_column(JSONType)
     tool_calls: Mapped[list | None] = mapped_column(JSONType)
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
