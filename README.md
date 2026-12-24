@@ -2,7 +2,7 @@
 
 生产级日志分析 Agent，面向线上事故排查与告警辅助。它把**日志、代码、变更记录**放在同一条证据链里，输出可追溯的根因报告，而不是只做日志问答。
 
-> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）、**P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）与 **P7c**（PHP/Ruby 语言、Runbook 管理 API、反馈写回 case memory、多 Agent 协作优化）已完成；控制台新增 Runbook 管理界面与统一「系统配置」管理端。完整设计见 [plan.md](plan.md)。
+> 当前阶段：P0~P6 已全部完成；P7 持续迭代的 **P7a**（Web 控制台、IM 机器人、Loki/ClickHouse）、**P7b**（Rust/C# 语言与堆栈、ES/OpenSearch、向量化 runbook/case memory 知识节点）与 **P7c**（PHP/Ruby 语言、Runbook 管理 API、反馈写回 case memory、多 Agent 协作优化）已完成；控制台新增 Runbook 管理界面、统一「系统配置」管理端与对话排查引用证据详情展示（证据持久化见迁移 `0008_agent_run_evidence`）。完整设计见 [plan.md](plan.md)。
 
 ## 解决的问题
 
@@ -10,10 +10,10 @@
 
 | 场景 | 说明 |
 |---|---|
-| 告警根因分析 | 告警进入后自动搜集日志、错误聚类、代码位置、最近发布，生成带证据引用的根因假设与处置建议 |
+| 告警根因分析 | 告警进入后自动检索/聚合日志、定位部署 commit 代码、关联近期提交与 diff，生成带证据引用的根因假设与处置建议 |
 | 对话式日志排查 | 用自然语言提问，Agent 自主规划时间窗、服务范围与查询组合，答案附带引用 |
-| 错误聚类与降噪 | 日志模板挖掘、错误指纹、新增错误识别、重复告警合并 |
-| 日报巡检与变更关联 | 错误趋势日报，与发布/变更窗口对齐，标注疑似回归 |
+| 告警去重与降噪 | 告警指纹、时间窗合并、幂等重放、风暴抑制，避免重复告警制造噪音 |
+| 变更关联 | 基于服务目录中的部署 commit，查询时间窗内提交、文件 diff 与托管平台 PR/MR 元数据，辅助定位疑似回归变更 |
 
 核心设计原则：
 
@@ -25,7 +25,7 @@
 ## 架构
 
 ```
-入口层  REST/SSE · CLI · IM/Web（后续）
+入口层  REST/SSE · CLI · IM / Web 控制台
           │
 API 层  FastAPI（无状态，鉴权/租户/限流）
           │
@@ -33,11 +33,11 @@ API 层  FastAPI（无状态，鉴权/租户/限流）
           │
 领域层  告警归一/去重 · 事故生命周期 · 证据服务 · 报告 · 通知
           │
-适配层  LogSource（ES/Loki/ClickHouse/SLS/File）
-        RepoConnector（GitHub/GitLab/通用 Git）
-        ChangeSource（CI/CD/K8s/Webhook）
+适配层  LogSource（Fake/File/Loki/ClickHouse/Elasticsearch）
+        RepoConnector（GitHub/GitLab/通用 Git）+ 服务目录部署映射
+        KnowledgeServices（Runbook / Case Memory）
           │
-存储    PostgreSQL（元数据/检查点/代码索引）· Redis · MinIO/S3
+存储    PostgreSQL（元数据/检查点/代码索引/向量）· Redis（队列/事件流）· 可选 MinIO/S3（部署/备份）
 ```
 
 更详细的组件拓扑、图编排与代码感知根因设计见 [plan.md](plan.md)。
@@ -119,8 +119,12 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_LOG_LEVEL` | `INFO` | 日志级别 |
 | `LOGAGENT_API_HOST` / `LOGAGENT_API_PORT` | `0.0.0.0` / `8000` | API 监听地址 |
 | `LOGAGENT_API_TOKEN` | 空 | 配置后 `/v1/*` 要求 `Authorization: Bearer <token>` |
+| `LOGAGENT_DEFAULT_TENANT` | `default` | 未传 `X-Tenant-Id` 时使用的默认租户 |
 | `LOGAGENT_DATABASE_URL` | `postgresql+psycopg://logagent:logagent@localhost:5432/logagent` | 数据库连接串 |
-| `LOGAGENT_REDIS_URL` | `redis://localhost:6379/0` | Redis 连接串（P1 起使用） |
+| `LOGAGENT_REDIS_URL` | `redis://localhost:6379/0` | Redis 连接串（Arq 队列与事件流） |
+| `LOGAGENT_MAX_QUERY_HOURS` | `24` | 单次日志查询时间窗上限（小时） |
+| `LOGAGENT_MAX_QUERY_LIMIT` | `500` | 单次日志查询条数上限 |
+| `LOGAGENT_REQUEST_TIMEOUT_SECONDS` | `10` | 外部请求/查询超时 |
 | `LOGAGENT_FILE_SOURCE_PATH` | 空 | 本地 JSONL/文本日志文件路径，配置后启用 file 源 |
 | `LOGAGENT_FAKE_SOURCE_ENABLED` | `true` | 启用内置演示日志源 |
 | `LOGAGENT_OTEL_ENABLED` | `false` | 是否启用 OpenTelemetry OTLP 上报 |
@@ -130,13 +134,18 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_LLM_MODEL` | 空 | **必填**，强模型（取证/结论）；anthropic 协议示例 `claude-opus-5-5` |
 | `LOGAGENT_LLM_CHEAP_MODEL` | 空 | 便宜模型（规划），留空与强模型相同 |
 | `LOGAGENT_LLM_BASE_URL` | 空 | OpenAI 兼容端点地址（DeepSeek/通义/Kimi/GLM/vLLM）；anthropic 可留空 |
+| `LOGAGENT_LLM_TIMEOUT_SECONDS` | `60` | LLM 请求超时 |
+| `LOGAGENT_LLM_MAX_RETRIES` | `1` | LLM 客户端最大重试次数 |
 | `LOGAGENT_LLM_EFFORT` | `medium` | anthropic 协议思考深度 `low`~`max` |
 | `LOGAGENT_AGENT_MAX_TOOL_CALLS` | `12` | 单次运行工具调用预算 |
 | `LOGAGENT_AGENT_MAX_TOKENS` | `60000` | 单次运行 token 预算 |
 | `LOGAGENT_AGENT_MAX_WALL_SECONDS` | `300` | 单次运行墙钟预算 |
 | `LOGAGENT_ANALYST_MAX_STEPS` | `8` | 取证分析员 ReAct 步数上限 |
 | `LOGAGENT_ANALYST_MAX_TOOL_CALLS` | `6` | 单个分析员一次运行最多执行的工具调用数（避免占满全局工具预算） |
+| `LOGAGENT_AGENT_SEARCH_LIMIT` | `50` | Agent 日志检索单次返回条数上限 |
 | `LOGAGENT_CHECKPOINTER` | `postgres` | 图检查点存储；`memory` 用于无 Postgres 的本地演示 |
+| `LOGAGENT_RUN_EVENT_TTL_SECONDS` | `3600` | 运行结束事件在 Redis Stream 的保留秒数 |
+| `LOGAGENT_WORKER_JOB_TIMEOUT_SECONDS` | `600` | Arq 单任务超时秒数 |
 | `LOGAGENT_WEBHOOK_SECRET` | 空 | 入站 Webhook HMAC 密钥；生产必填，开发留空会跳过签名并记审计 |
 | `LOGAGENT_WEBHOOK_SIGNATURE_TOLERANCE_SECONDS` | `300` | 签名时间戳允许偏差 |
 | `LOGAGENT_WEBHOOK_MAX_BODY_BYTES` | `1048576` | Webhook 请求体上限（1 MiB） |
@@ -171,12 +180,12 @@ curl http://localhost:8000/metrics   # Prometheus 指标
 | `LOGAGENT_RERANK_MAX_CANDIDATES` | `20` | 融合后送入重排的候选上限 |
 | `LOGAGENT_CODE_SEARCH_RRF_K` | `60` | RRF 融合常数 k |
 | `LOGAGENT_CODE_SEARCH_CANDIDATE_LIMIT` | `50` | FTS / 向量每路候选上限 |
-| `LOGAGENT_CRITIC_MAX_ROUNDS` | `1` | Critic 判定需补充取证时的最大回边轮数（P4） |
-| `LOGAGENT_HUMAN_REVIEW_SEVERITY` | `critical` | 告警分析触发人工确认的最低严重级别：`never` / `warning` / `high` / `critical`（P4） |
-| `LOGAGENT_LOG_JSON` | `false` | 生产启用结构化 JSON 日志（K8s ConfigMap 默认 `true`，P6） |
-| `LOGAGENT_API_GRACEFUL_SHUTDOWN_SECONDS` | `30` | uvicorn 优雅关闭等待秒数（与 K8s `terminationGracePeriodSeconds` 配合，P6） |
-| `LOGAGENT_WORKER_MAX_JOBS` | `10` | Arq Worker 并发任务上限（P6） |
-| `LOGAGENT_WORKER_JOB_COMPLETION_WAIT_SECONDS` | `30` | Worker 收到 SIGTERM 后等待在途任务完成的秒数（P6） |
+| `LOGAGENT_CRITIC_MAX_ROUNDS` | `1` | Critic 判定需补充取证时的最大回边轮数 |
+| `LOGAGENT_HUMAN_REVIEW_SEVERITY` | `critical` | 告警分析触发人工确认的最低严重级别：`never` / `warning` / `high` / `critical` |
+| `LOGAGENT_LOG_JSON` | `false` | 生产启用结构化 JSON 日志（K8s ConfigMap 默认 `true`） |
+| `LOGAGENT_API_GRACEFUL_SHUTDOWN_SECONDS` | `30` | uvicorn 优雅关闭等待秒数（与 K8s `terminationGracePeriodSeconds` 配合） |
+| `LOGAGENT_WORKER_MAX_JOBS` | `10` | Arq Worker 并发任务上限 |
+| `LOGAGENT_WORKER_JOB_COMPLETION_WAIT_SECONDS` | `30` | Worker 收到 SIGTERM 后等待在途任务完成的秒数 |
 | `LOGAGENT_IM_BOT_SECRET` | 空 | IM 入站 Webhook HMAC 密钥（`X-Logagent-Timestamp/Signature`；生产必填，开发留空跳过并审计） |
 | `LOGAGENT_IM_REPLY_WEBHOOK_URL` | 空 | IM 机器人结论回复的出站 Webhook 地址（未配置则不回复） |
 | `LOGAGENT_IM_REPLY_TIMEOUT_SECONDS` | `10` | IM 回复投递超时 |
@@ -252,6 +261,8 @@ curl -N http://localhost:8000/v1/chat/<run_id>/events
 curl http://localhost:8000/v1/chat/<run_id>
 ```
 
+`GET /v1/chat/{run_id}` 返回运行状态、最终答案、token 统计与引用证据详情 `evidence`（`id`/`kind`/`source`/`locator`/`excerpt`/`query`/`score` 等），证据持久化在 `agent_runs.evidence`（迁移 `0008_agent_run_evidence`）；历史记录没有保存证据详情时 `evidence=[]`，控制台回退为仅显示引用 ID。
+
 事件写入 Redis Stream（可回放 + 实时尾随）；Worker 崩溃后重试同一任务会从
 Postgres 检查点恢复，已完成节点不重复执行、不重复烧 token。
 
@@ -310,7 +321,7 @@ curl "http://localhost:8000/v1/audit?action=incident.created&limit=20" \
   -H "X-Tenant-Id: default"
 ```
 
-状态流转：`open → analyzing → analyzed → acknowledged → closed`，`closed → open` 可重开；非法转换返回 409。P2 提供 `ack/close/reopen`，`analyzing/analyzed` 由后续分析阶段驱动。
+状态流转：`open → analyzing → analyzed → acknowledged → closed`，`closed → open` 可重开；非法转换返回 409。`ack/close/reopen` 可手动调用，`analyzing/analyzed` 由告警自动分析或 `POST /v1/incidents/{id}/analyze` 手动触发分析流程驱动。
 
 ### 代码情报（P3a）
 
@@ -324,7 +335,7 @@ team: payment-platform
 repos:
   - provider: gitlab            # generic / github / gitlab
     project: pay/payment-api    # 也是 repos.name 自然键
-    path_prefix: ""             # monorepo 子路径
+    path_prefix: ""             # monorepo 子路径（索引仅收录该前缀下文件）
     language: java
     url: ""                     # github/gitlab 可省略用默认地址；generic 必须显式给出
     credential_env: GITLAB_TOKEN # 只保存环境变量名，不落库 token
@@ -337,6 +348,8 @@ owners: ["@payment-team"]
 ```
 
 `POST /v1/catalog/sync` 按租户加载目录：YAML 是事实来源，`repos[]` 自动 upsert 到 `repos` 表；已从 YAML 移除的服务标记 `is_active=false`（不物理删除）；任一文件非法则整批 400 且不写入。`log_sources` 未声明或无目录条目时保持原有全部日志源候选行为。
+
+索引管线会按仓库映射的 `path_prefix` 过滤文件：只收录该前缀目录下的文件并提取符号/切块/向量，避免 monorepo 其他子目录污染代码检索与符号定位；代码定位与 owner 匹配也优先选择匹配前缀的仓库。
 
 **代码管理 API**
 
@@ -529,7 +542,7 @@ uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
 - 地址：`http://<api-host>:8000/console/`（根路径 `/` 的 JSON 也返回 `console` 链接）。
 - 顶部填写租户（`X-Tenant-Id`）与 API Token（`LOGAGENT_API_TOKEN`，可选），存于 `sessionStorage`。
 - 「事故与报告」：状态筛选/刷新事故列表；查看详情（报告摘要、影响、置信度、缺失证据、假设与验证、证据目录）；可触发/重跑分析、在 `analyzing + needs_human` 时提交人工确认、提交反馈并查看反馈历史。
-- 「对话排查」：提交问题/服务/时间窗 → `POST /v1/chat` → 轮询结果并展示答案、引用、置信度、建议与缺失证据。
+- 「对话排查」：提交问题/服务/时间窗 → `POST /v1/chat` → 轮询结果并展示答案、引用证据详情（`id`/类型/来源/位置/摘录；旧记录无证据详情时回退为引用 ID）、置信度、后续建议与缺失证据。
 - 「Runbook 管理」：按租户列出/读取/新建/编辑/删除 runbook（对应 `/v1/knowledge/runbooks` API），显示 UTF-8 字节数、保存/删除操作与状态提示。
 - 「系统配置」：统一管理端（日志源 / 服务与仓库 / 代码索引），直接配置后下一次查询/分析立即生效，无需改 `.env` 或重启 API/Worker（见下方「统一管理端」）。
 - 安全：严格 CSP meta（仅 `'self'`）、无外链/CDN/内联脚本，全部动态内容通过 `textContent` 渲染。
@@ -658,7 +671,7 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 | `/metrics` | GET | Prometheus 指标 |
 | `/v1/sources` | GET | 列出已注册日志源、能力声明与健康状态（含租户管理端配置） |
 | `/v1/chat` | POST | 提交对话排查，返回 `run_id`（202） |
-| `/v1/chat/{run_id}` | GET | 查询运行状态与最终答案 |
+| `/v1/chat/{run_id}` | GET | 查询运行状态、最终答案、引用证据详情与 token 统计 |
 | `/v1/chat/{run_id}/events` | GET | SSE 取证进度流（支持断线重连回放） |
 | `/v1/alerts/{provider}` | POST | 接收入站告警（HMAC、幂等、去重/风暴抑制） |
 | `/v1/incidents` | GET | 查询事故列表（状态/服务/时间窗） |
@@ -697,21 +710,21 @@ log-agent/
 │   ├── api/               FastAPI 应用、路由、依赖、SSE
 │   ├── graph/             LangGraph 编排：State/预算/节点/检查点
 │   ├── llm/               LLM 抽象：OpenAI 兼容 + Anthropic 双协议路由、脱敏
-│   ├── tools/             Agent 只读工具（日志检索/聚合/字段）
+│   ├── tools/             Agent 只读工具（日志/代码/知识取证）
 │   ├── repos/             Git 连接器、堆栈解析、索引器（tree-sitter/切块/embedding/rerank/混合检索）
 │   ├── catalog/           服务目录加载、同步与部署 commit 解析
 │   ├── incidents/         告警归一化/指纹/去重/风暴/生命周期/入库/分析持久化
-│   ├── eval/              P5 评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
-│   ├── ops/               P6 运维工具：备份恢复、发布后校验
-│   ├── im/                P7a IM 机器人：消息归一化与结论回复投递
-│   ├── knowledge/         P7b/P7c 知识检索：runbook 管理/切块/向量检索、case memory 写回与 KnowledgeServices
-│   ├── web/static/        P7a Web 控制台静态资源（index.html/app.js/styles.css）
+│   ├── eval/              评测语料/golden 数据/确定性 EvalRouter/门禁/负载回放
+│   ├── ops/               运维工具：备份恢复、发布后校验
+│   ├── im/                IM 机器人：消息归一化与结论回复投递
+│   ├── knowledge/         知识检索：runbook 管理/切块/向量检索、case memory 写回与 KnowledgeServices
+│   ├── web/static/        Web 控制台静态资源（index.html/app.js/styles.css）
 │   ├── notifications/     通知渠道、投递重试与死信
 │   ├── security/          Webhook HMAC 签名
 │   ├── worker/            Arq Worker 入口 + Redis Stream 事件桥 + 通知重试
 │   ├── prompts/           版本化提示词（vYYYYMMDD/）
 │   ├── models/            统一日志/告警/证据/报告模型
-│   ├── sources/           LogSource 协议与适配器（fake/file）
+│   ├── sources/           LogSource 协议与适配器（fake/file/loki/clickhouse/elasticsearch）
 │   ├── storage/           SQLAlchemy 模型与数据库访问
 │   ├── observability/     structlog、Prometheus、OpenTelemetry、审计
 │   ├── utils/             时间解析等通用工具
