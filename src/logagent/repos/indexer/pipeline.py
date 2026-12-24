@@ -373,6 +373,7 @@ class RepoIndexer:
         symbol_rows: list[CodeSymbol] = []
         chunk_rows: list[CodeChunk] = []
         truncated_files = 0
+        prefix = (repo_ref.path_prefix or "").replace("\\", "/").strip("/")
 
         for entry in entries:
             if self._monotonic() > deadline:
@@ -380,6 +381,8 @@ class RepoIndexer:
             try:
                 path = validate_repo_path(entry.path)
             except RepoError:
+                continue
+            if prefix and path != prefix and not path.startswith(f"{prefix}/"):
                 continue
             if entry.size is not None and entry.size > MAX_FILE_BYTES:
                 continue

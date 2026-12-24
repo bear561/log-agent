@@ -47,6 +47,7 @@ def _add_repo(
     name="acme/demo",
     provider="generic",
     credential_env=None,
+    path_prefix="",
 ):
     row = Repo(
         tenant_id=tenant,
@@ -54,6 +55,7 @@ def _add_repo(
         provider=provider,
         url=repo_dir.as_uri(),
         credential_env=credential_env,
+        path_prefix=path_prefix,
     )
     session.add(row)
     session.commit()
@@ -269,6 +271,42 @@ def test_index_timeout_marks_failed(
         assert "timeout" in str(exc.value).lower()
         row = session.query(RepoCommit).filter_by(repo_id=repo.id).one()
         assert row.status == "failed"
+
+
+def test_index_respects_repo_path_prefix(
+    tmp_path, git_repo_factory, session_factory
+):
+    repo_dir, shas = git_repo_factory(
+        [
+            {
+                "backend/src/service.py": (
+                    "class Order:\n"
+                    "    def submit(self, item):\n"
+                    "        return item\n"
+                ),
+                "frontend/app.js": "export function boot() { return 1; }\n",
+                "PLAN.md": "# plan\n" * 10,
+            }
+        ]
+    )
+    with session_factory() as session:
+        repo = _add_repo(session, repo_dir, path_prefix="/backend/")
+        row = RepoIndexer(_settings(tmp_path)).index(
+            session, tenant_id="t1", repo_id=repo.id, commit=shas[0]
+        )
+        assert row.status == IndexStatus.READY.value
+        chunk_paths = {
+            c.path
+            for c in session.query(CodeChunk).filter_by(repo_id=repo.id)
+        }
+        symbol_paths = {
+            s.path
+            for s in session.query(CodeSymbol).filter_by(repo_id=repo.id)
+        }
+        assert chunk_paths and all(
+            path.startswith("backend/") for path in chunk_paths
+        )
+        assert symbol_paths == {"backend/src/service.py"}
 
 
 def test_index_job_id_stable():
