@@ -26,7 +26,8 @@ def test_console_assets_csp_and_api_usage():
         assert "logagent 控制台" in text
         assert "Content-Security-Policy" in text
         assert "script-src 'self'" in text
-        assert 'src="./app.js"' in text
+        assert 'src="./app.js' in text
+        assert html.headers.get("cache-control") == "no-cache"
         assert "http://" not in text and "https://" not in text
         assert "<script>" not in text
         assert "style=" not in text
@@ -53,6 +54,8 @@ def test_console_assets_csp_and_api_usage():
             'id="service-repos"',
             'id="service-deploys"',
             'id="service-log-sources"',
+            'id="chat-services"',
+            'id="chat-services-hint"',
             'id="repo-list"',
             'id="runbook-dirty"',
             'id="source-dirty"',
@@ -65,6 +68,7 @@ def test_console_assets_csp_and_api_usage():
 
         js = client.get("/console/app.js")
         assert js.status_code == 200
+        assert js.headers.get("cache-control") == "no-cache"
         assert "javascript" in js.headers["content-type"]
         script = js.text
         assert "innerHTML" not in script
@@ -77,6 +81,7 @@ def test_console_assets_csp_and_api_usage():
             "/v1/incidents/${encodeURIComponent(incidentId)}/analyze",
             "/v1/incidents/${encodeURIComponent(incidentId)}/review",
             "/v1/chat",
+            "/v1/catalog/services",
             "/v1/knowledge/runbooks",
             "/v1/knowledge/runbooks/${encodeURIComponent(name)}",
             "/v1/admin/sources",
@@ -106,6 +111,9 @@ def test_console_assets_csp_and_api_usage():
             "saveAdminService",
             "loadAdminRepos",
             "triggerRepoIndex",
+            "loadChatServices",
+            "renderChatServices",
+            "selectedChatServices",
             "switchAdminPane",
             "setDirty",
             'addEventListener(key.slice(2).toLowerCase()',
@@ -120,7 +128,7 @@ def test_console_assets_csp_and_api_usage():
         assert "prefers-color-scheme" in css.text
         assert "--accent" in css.text
         assert "url(" not in css.text
-        for style in (".subtab", ".subform-row", ".repo-card"):
+        for style in (".subtab", ".subform-row", ".repo-card", ".service-chip"):
             assert style in css.text, style
 
         redirect = client.get("/console", follow_redirects=False)

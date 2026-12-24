@@ -47,6 +47,7 @@ class ToolContext:
         evidence_prefix: str = "ev",
         knowledge: KnowledgeServices | None = None,
         service: str | None = None,
+        services: list[str] | None = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.registry = registry
@@ -55,6 +56,7 @@ class ToolContext:
         self.code = code
         self.knowledge = knowledge
         self.service = service
+        self.services = list(services or [])
         self.evidence_prefix = evidence_prefix or "ev"
         self._evidence_counter = 0
 

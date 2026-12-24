@@ -35,9 +35,14 @@ def make_knowledge_analyst_node(deps: GraphDeps):
 
         plan = state.get("plan")
         alert = state.get("alert")
+        service = state.get("service")
+        services = list(state.get("services") or [])
+        if service and service not in services:
+            services.insert(0, service)
         context: dict[str, Any] = {
             "question": state.get("question", ""),
-            "service": state.get("service"),
+            "service": service,
+            "services": services,
             "plan": plan.model_dump(mode="json") if plan else None,
             "alert": (
                 alert.model_dump(mode="json", exclude={"raw"})

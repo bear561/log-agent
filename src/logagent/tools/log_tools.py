@@ -107,14 +107,31 @@ def _event_evidence(
     )
 
 
+def _selected_services(
+    ctx: ToolContext, service: str | None = None
+) -> list[str]:
+    """返回本次调查选中的服务列表（优先运行上下文，其次工具入参）。"""
+    if ctx.services:
+        return list(ctx.services)
+    if ctx.service:
+        return [ctx.service]
+    if service:
+        return [service]
+    return []
+
+
 def _allowed_sources(
     ctx: ToolContext, service: str | None = None
 ) -> list[LogSource]:
-    """返回本次调查允许访问的日志源集合（按服务路由或全部源）。"""
-    target = ctx.service or service
-    if target:
-        return ctx.registry.resolve(target, tenant_id=ctx.tenant_id)
-    return ctx.registry.all()
+    """返回本次调查允许访问的日志源集合（按选中服务路由或全部源）。"""
+    targets = _selected_services(ctx, service)
+    if not targets:
+        return ctx.registry.all()
+    allowed: dict[str, LogSource] = {}
+    for target in targets:
+        for source in ctx.registry.resolve(target, tenant_id=ctx.tenant_id):
+            allowed.setdefault(source.name, source)
+    return list(allowed.values())
 
 
 def _source_names(sources: list[LogSource]) -> dict[str, LogSource]:
@@ -129,8 +146,8 @@ def _resolve_named_source(
     allowed = _source_names(_allowed_sources(ctx, service))
     if name in allowed:
         return allowed[name]
-    target = ctx.service or service
-    if target:
+    targets = _selected_services(ctx, service)
+    if targets:
         available = ", ".join(sorted(allowed)) or "<空>"
         raise ValueError(
             f"日志源 '{name}' 不在当前服务可用范围（可用: {available}）"

@@ -68,6 +68,9 @@ def create_app() -> FastAPI:
         path = getattr(route, "path", request.url.path)
         HTTP_REQUESTS.labels(request.method, path, str(response.status_code)).inc()
         HTTP_LATENCY.labels(request.method, path).observe(time.perf_counter() - started)
+        if request.url.path.startswith("/console"):
+            # 控制台静态资源每次重新验证 ETag，避免浏览器长期缓存旧版 app.js/styles.css。
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     app.include_router(health.router)

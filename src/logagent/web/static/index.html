@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
   <title>logagent 控制台</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=20261224">
 </head>
 <body>
   <header class="topbar">
@@ -87,11 +87,12 @@
           <span>问题</span>
           <textarea id="chat-question" rows="3" maxlength="4000" required placeholder="例如：payment-api 最近为什么支付超时？"></textarea>
         </label>
+        <div class="field chat-service-field">
+          <span>服务（可选，可多选）</span>
+          <div id="chat-services" class="service-picker chips" role="group" aria-label="选择排查服务"></div>
+          <p class="form-hint" id="chat-services-hint">加载服务目录中…</p>
+        </div>
         <div class="form-row">
-          <label class="field">
-            <span>服务（可选）</span>
-            <input id="chat-service" type="text" maxlength="255" placeholder="payment-api">
-          </label>
           <label class="field">
             <span>时间窗（可选）</span>
             <input id="chat-since" type="text" maxlength="64" placeholder="2h">
@@ -410,7 +411,7 @@
                 <span>Runbook 路径标记（可选，仅元数据）</span>
                 <input id="service-runbook" type="text" maxlength="512" placeholder="payment-api.md">
               </label>
-              <p class="form-hint">保存会写入服务目录 YAML 并立即同步数据库；仓库会自动注册，可在「代码索引」页签触发索引。回到「对话排查」时，服务名填这里创建的服务名。</p>
+              <p class="form-hint">保存会写入服务目录 YAML 并立即同步数据库；仓库会自动注册，可在「代码索引」页签触发索引。回到「对话排查」时可直接勾选这里创建的服务（支持多选）。</p>
             </form>
           </article>
         </div>
@@ -429,6 +430,6 @@
   </main>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=20261224"></script>
 </body>
 </html>

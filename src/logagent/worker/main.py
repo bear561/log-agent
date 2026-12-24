@@ -108,12 +108,19 @@ def _persist_result(
 def _input_state(run_id: str, run: dict[str, Any]) -> AgentState:
     """把运行的输入负载转换为 chat 模式初始图状态。"""
     payload = run["input"]
+    service = payload.get("service")
+    services = [item for item in (payload.get("services") or []) if item]
+    if service and service not in services:
+        services.insert(0, service)
+    if not service and len(services) == 1:
+        service = services[0]
     return {
         "run_id": run_id,
         "tenant_id": run["tenant_id"],
         "mode": "chat",
         "question": payload.get("question", ""),
-        "service": payload.get("service"),
+        "service": service,
+        "services": services,
         "since": payload.get("since"),
         "until": payload.get("until"),
         "evidence": [],

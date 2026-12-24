@@ -11,6 +11,8 @@ const state = {
   detailLoading: false,
   detailError: null,
   chatTimer: null,
+  chatServices: [],
+  chatServiceSelected: new Set(),
   runbooks: [],
   selectedRunbook: null,
   runbookBusy: false,
@@ -145,6 +147,7 @@ function switchView(view) {
   $("#view-chat").classList.toggle("hidden", view !== "chat");
   $("#view-runbooks").classList.toggle("hidden", view !== "runbooks");
   $("#view-admin").classList.toggle("hidden", view !== "admin");
+  if (view === "chat") loadChatServices();
   if (view === "runbooks") loadRunbooks();
   if (view === "admin") switchAdminPane(state.adminPane || "sources");
 }
@@ -569,6 +572,91 @@ function sleep(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function servicePickerMeta(service) {
+  const sources = (service.log_sources || []).join(", ") || "全部日志源";
+  const repos = (service.repos || [])
+    .map((repo) => {
+      const name = repo.project || repo.url || "仓库";
+      return repo.path_prefix ? `${name} (${repo.path_prefix})` : name;
+    })
+    .join(", ");
+  return `日志源: ${sources} · 仓库: ${repos || "未关联仓库"}`;
+}
+
+function updateChatServicesHint() {
+  const hint = $("#chat-services-hint");
+  if (!hint) return;
+  if (!state.chatServices.length) {
+    hint.textContent =
+      "服务目录为空，可在「系统配置 → 服务与仓库」中创建；不选服务时由系统自动判断。";
+    return;
+  }
+  const selected = state.chatServiceSelected.size;
+  hint.textContent = selected
+    ? `已选 ${selected} 个服务：${selectedChatServices().join(", ")}；不选时由系统按问题自动判断。`
+    : "可多选；不选服务时由系统按问题自动判断。";
+}
+
+function renderChatServices() {
+  const container = $("#chat-services");
+  if (!container) return;
+  container.replaceChildren();
+  for (const service of state.chatServices) {
+    const checkbox = el("input", { type: "checkbox", value: service.service });
+    checkbox.checked = state.chatServiceSelected.has(service.service);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) state.chatServiceSelected.add(service.service);
+      else state.chatServiceSelected.delete(service.service);
+      updateChatServicesHint();
+    });
+    container.append(
+      el(
+        "label",
+        { class: "check-chip service-chip" },
+        checkbox,
+        el(
+          "span",
+          { class: "service-chip-body" },
+          el("span", { class: "service-chip-name", text: service.service }),
+          el("span", { class: "service-chip-meta", text: servicePickerMeta(service) }),
+        ),
+      ),
+    );
+  }
+  updateChatServicesHint();
+}
+
+async function loadChatServices() {
+  const container = $("#chat-services");
+  const hint = $("#chat-services-hint");
+  if (!container) return;
+  if (hint) hint.textContent = "加载服务目录中…";
+  try {
+    const data = await api("/v1/catalog/services");
+    state.chatServices = data.services || [];
+    const available = new Set(state.chatServices.map((item) => item.service));
+    state.chatServiceSelected = new Set(
+      [...state.chatServiceSelected].filter((name) => available.has(name)),
+    );
+    if (!state.chatServices.length) {
+      container.replaceChildren();
+      updateChatServicesHint();
+      return;
+    }
+    renderChatServices();
+  } catch (error) {
+    state.chatServices = [];
+    container.replaceChildren();
+    if (hint) hint.textContent = `加载服务目录失败：${error.message}`;
+  }
+}
+
+function selectedChatServices() {
+  return state.chatServices
+    .map((item) => item.service)
+    .filter((name) => state.chatServiceSelected.has(name));
+}
+
 async function submitChat(event) {
   event.preventDefault();
   const question = $("#chat-question").value.trim();
@@ -583,9 +671,9 @@ async function submitChat(event) {
   resultPanel.classList.add("hidden");
   resultPanel.replaceChildren();
   const body = { question };
-  const service = $("#chat-service").value.trim();
+  const services = selectedChatServices();
   const since = $("#chat-since").value.trim();
-  if (service) body.service = service;
+  if (services.length) body.services = services;
   if (since) body.since = since;
 
   try {
@@ -1626,6 +1714,7 @@ async function saveAdminService(event) {
   } finally {
     setServiceBusy(false);
   }
+  loadChatServices();
 }
 
 async function deleteAdminService() {
@@ -1647,6 +1736,7 @@ async function deleteAdminService() {
   } finally {
     setServiceBusy(false);
   }
+  loadChatServices();
 }
 
 function renderAdminRepoList() {
@@ -1830,6 +1920,8 @@ function initEventHandlers() {
     state.adminRegistered = [];
     state.adminServices = [];
     state.adminRepos = [];
+    state.chatServices = [];
+    state.chatServiceSelected = new Set();
     state.repoPolls = 0;
     window.clearTimeout(state.repoTimer);
     fillRunbookEditor({
@@ -1846,6 +1938,7 @@ function initEventHandlers() {
     renderAdminRepoList();
     toast(`连接已更新（tenant=${state.tenant}）`);
     loadIncidents();
+    loadChatServices();
     if (!$("#view-runbooks").classList.contains("hidden")) loadRunbooks();
     if (!$("#view-admin").classList.contains("hidden")) {
       switchAdminPane(state.adminPane || "sources");
@@ -1895,6 +1988,7 @@ function init() {
   setServiceBusy(false);
   renderServiceLogSources([]);
   renderAdminRepoList();
+  loadChatServices();
   loadIncidents();
 }
 

@@ -53,8 +53,12 @@ def make_code_analyst_node(deps: GraphDeps):
             )
             return {"pending_evidence": [], "errors": []}
         service = state.get("service")
-        if service and _service_mapping_missing(
-            deps, state.get("tenant_id", ""), service
+        services = list(state.get("services") or [])
+        if service and service not in services:
+            services.insert(0, service)
+        if services and all(
+            _service_mapping_missing(deps, state.get("tenant_id", ""), item)
+            for item in services
         ):
             emit(
                 {
@@ -69,7 +73,8 @@ def make_code_analyst_node(deps: GraphDeps):
         alert = state.get("alert")
         context: dict[str, Any] = {
             "question": state.get("question", ""),
-            "service": state.get("service"),
+            "service": service,
+            "services": services,
             "plan": plan.model_dump(mode="json") if plan else None,
             "alert": (
                 alert.model_dump(mode="json", exclude={"raw"})

@@ -560,6 +560,17 @@ ul.plain li { margin-bottom: 3px; }
 .chat-form { padding: 16px; }
 .chat-form h3 { margin-bottom: 10px; }
 .chat-form textarea { min-height: 96px; font-size: 15px; }
+.chat-service-field { margin-top: 10px; }
+.service-picker { margin-top: 4px; }
+.service-picker label.check-chip.service-chip {
+  align-items: flex-start;
+  padding: 6px 10px;
+  text-align: left;
+}
+.service-chip-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.service-chip-name { font-size: 13px; }
+.service-chip-meta { color: var(--muted); font-size: 11px; font-weight: 400; }
+.service-picker label.check-chip:has(input:checked) .service-chip-meta { color: var(--accent); }
 .status-line {
   margin: 12px 2px;
   padding-left: 10px;

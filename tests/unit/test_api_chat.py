@@ -102,6 +102,39 @@ def test_chat_queue_unavailable(client, monkeypatch):
     assert "队列不可用" in response.json()["detail"]
 
 
+def test_chat_accepts_multiple_services(client, monkeypatch):
+    _configure_llm(monkeypatch)
+    enqueued: list[str] = []
+
+    async def fake_enqueue(run_id: str) -> None:
+        enqueued.append(run_id)
+
+    monkeypatch.setattr(chat_module, "enqueue_run", fake_enqueue)
+    response = client.post(
+        "/v1/chat",
+        json={
+            "question": "看看前后端",
+            "service": "frontend",
+            "services": ["frontend", "my-local-app", "frontend"],
+        },
+        headers={"X-Tenant-Id": "acme"},
+    )
+    assert response.status_code == 202
+    run_id = response.json()["run_id"]
+    assert enqueued == [run_id]
+    with client.session_factory() as session:
+        run = session.get(AgentRun, run_id)
+        assert run.input["service"] == "frontend"
+        assert run.input["services"] == ["frontend", "my-local-app"]
+
+    invalid = client.post(
+        "/v1/chat",
+        json={"question": "q", "services": ["Bad Service"]},
+        headers={"X-Tenant-Id": "acme"},
+    )
+    assert invalid.status_code == 422
+
+
 def test_get_result_includes_evidence_details(client):
     evidence = [
         {

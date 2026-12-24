@@ -542,7 +542,7 @@ uv run python scripts/restore_postgres.py --file ./backups/logagent-<ts>.dump
 - 地址：`http://<api-host>:8000/console/`（根路径 `/` 的 JSON 也返回 `console` 链接）。
 - 顶部填写租户（`X-Tenant-Id`）与 API Token（`LOGAGENT_API_TOKEN`，可选），存于 `sessionStorage`。
 - 「事故与报告」：状态筛选/刷新事故列表；查看详情（报告摘要、影响、置信度、缺失证据、假设与验证、证据目录）；可触发/重跑分析、在 `analyzing + needs_human` 时提交人工确认、提交反馈并查看反馈历史。
-- 「对话排查」：提交问题/服务/时间窗 → `POST /v1/chat` → 轮询结果并展示答案、引用证据详情（`id`/类型/来源/位置/摘录；旧记录无证据详情时回退为引用 ID）、置信度、后续建议与缺失证据。
+- 「对话排查」：服务从服务目录加载为可多选列表（展示每个服务关联的日志源与仓库），提交问题/服务/时间窗 → `POST /v1/chat`（`services` 数组）→ 轮询结果并展示答案、引用证据详情（`id`/类型/来源/位置/摘录；旧记录无证据详情时回退为引用 ID）、置信度、后续建议与缺失证据。
 - 「Runbook 管理」：按租户列出/读取/新建/编辑/删除 runbook（对应 `/v1/knowledge/runbooks` API），显示 UTF-8 字节数、保存/删除操作与状态提示。
 - 「系统配置」：统一管理端（日志源 / 服务与仓库 / 代码索引），直接配置后下一次查询/分析立即生效，无需改 `.env` 或重启 API/Worker（见下方「统一管理端」）。
 - 安全：严格 CSP meta（仅 `'self'`）、无外链/CDN/内联脚本，全部动态内容通过 `textContent` 渲染。
@@ -656,11 +656,11 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 
 **本地开发应用日志接入示例**
 
-1. 让本地应用把日志写到本机文件（JSONL 字段 `ts/timestamp`、`service`、`level`、`message`，或纯文本行含行首时间与 `ERROR/INFO` 等关键字；纯文本可依赖默认服务名）。
+1. 让本地应用把日志写到本机文件（JSONL 字段 `ts/timestamp`、`service`、`level`、`message`，或纯文本行；支持 ISO8601、nginx access/error 日志时间戳与 `ERROR/INFO` 等级关键词，无时间戳时回落文件 mtime；纯文本可依赖默认服务名）。
 2. 控制台「系统配置 → 日志源 → 新建日志源」：类型 `file`，路径填该文件绝对/相对路径（API/Worker 进程可读），默认服务名如 `local-dev`；保存后可点「测试连接」确认文件存在。
-3. 「服务与仓库 → 新建服务」：服务名 `local-dev`，日志源路由勾选刚创建的日志源；如需代码分析，添加仓库映射（本地 git 可用 `file:///...` 或 `generic` + URL），并填写 `deploys.prod.commit`（7~40 位 commit）；保存并同步。
+3. 「服务与仓库 → 新建服务」：服务名 `local-dev`，日志源路由勾选刚创建的日志源；如需代码分析，添加仓库映射（本地 git 可用 `file:///...` 或 `generic` + URL；`path_prefix` 为仓库内相对路径，不要以 `/` 开头），并填写 `deploys.prod.commit`（7~40 位 commit）；保存并同步。
 4. 「代码索引」找到仓库，输入部署 commit 点「开始索引」，等待状态变为 `ready`。
-5. 在「对话排查」提问并填服务 `local-dev`（或发告警 Webhook 使用该服务），即可并行日志 + 代码 + 知识取证。
+5. 在「对话排查」勾选服务 `local-dev`（可多选；或发告警 Webhook 使用该服务），即可并行日志 + 代码 + 知识取证。
 
 ### HTTP API
 
@@ -670,7 +670,7 @@ curl -X PUT http://localhost:8000/v1/knowledge/runbooks/payment-timeout.md \
 | `/readyz` | GET | 就绪探针（检查数据库） |
 | `/metrics` | GET | Prometheus 指标 |
 | `/v1/sources` | GET | 列出已注册日志源、能力声明与健康状态（含租户管理端配置） |
-| `/v1/chat` | POST | 提交对话排查，返回 `run_id`（202） |
+| `/v1/chat` | POST | 提交对话排查（`service` 或 `services` 数组多选），返回 `run_id`（202） |
 | `/v1/chat/{run_id}` | GET | 查询运行状态、最终答案、引用证据详情与 token 统计 |
 | `/v1/chat/{run_id}/events` | GET | SSE 取证进度流（支持断线重连回放） |
 | `/v1/alerts/{provider}` | POST | 接收入站告警（HMAC、幂等、去重/风暴抑制） |

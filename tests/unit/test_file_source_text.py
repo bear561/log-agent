@@ -6,7 +6,7 @@
 @Desc    : 文件日志源纯文本行回退与健康状态测试
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -34,6 +34,65 @@ async def test_plain_text_line_fallback(tmp_path) -> None:
     assert len(events) == 1
     assert events[0].level == "error"
     assert events[0].message.startswith("2026-12-02")
+
+
+@pytest.mark.asyncio
+async def test_nginx_access_and_error_logs_are_parsed(tmp_path) -> None:
+    access = tmp_path / "access.log"
+    access.write_text(
+        '172.19.0.1 - - [24/Dec/2026:07:33:46 +0000] '
+        '"GET / HTTP/1.1" 200 453 "-" "curl"\n'
+        '172.19.0.1 - - [24/Dec/2026:07:34:02 +0000] '
+        '"POST /api/order HTTP/1.1" 502 37 "-" "curl"\n',
+        encoding="utf-8",
+    )
+    error = tmp_path / "error.log"
+    error.write_text(
+        "2026/12/24 07:33:30 [error] 1#1: upstream timed out\n",
+        encoding="utf-8",
+    )
+    query = LogQuery(
+        start=datetime(2026, 12, 24, 7, 0, tzinfo=UTC),
+        end=datetime(2026, 12, 24, 8, 0, tzinfo=UTC),
+        order="asc",
+    )
+
+    access_source = FileSource(access, default_service="frontend")
+    access_events = await access_source.search(query)
+    assert [event.service for event in access_events] == ["frontend", "frontend"]
+    assert access_events[0].ts == datetime(
+        2026, 12, 24, 7, 33, 46, tzinfo=UTC
+    )
+    assert access_events[0].level is None
+    assert access_events[1].level == "error"
+
+    error_source = FileSource(error, default_service="frontend")
+    error_events = await error_source.search(query)
+    assert len(error_events) == 1
+    assert error_events[0].ts == datetime(
+        2026, 12, 24, 7, 33, 30, tzinfo=UTC
+    )
+    assert error_events[0].level == "error"
+
+
+@pytest.mark.asyncio
+async def test_plain_text_without_timestamp_uses_file_mtime(tmp_path) -> None:
+    path = tmp_path / "app.log"
+    path.write_text("line without any timestamp\n", encoding="utf-8")
+    mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    source = FileSource(path, default_service="frontend")
+
+    events = await source.search(
+        LogQuery(
+            start=mtime - timedelta(minutes=1),
+            end=mtime + timedelta(minutes=1),
+            services=["frontend"],
+        )
+    )
+
+    assert len(events) == 1
+    assert events[0].ts == mtime
+    assert events[0].service == "frontend"
 
 
 @pytest.mark.asyncio

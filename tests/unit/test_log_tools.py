@@ -153,6 +153,52 @@ async def test_log_tools_enforce_service_source_scope():
     assert all(item.source == "service-a" for item in allowed_agg.evidence)
 
 
+async def test_log_tools_support_multiple_selected_services():
+    settings = Settings(_env_file=None, environment="test")
+    registry = SourceRegistry(
+        [
+            FakeSource(now=NOW, name="fake"),
+            FakeSource(now=NOW, name="service-a"),
+            FakeSource(now=NOW, name="service-b"),
+        ],
+        service_router=lambda tenant, service: {
+            "payment-api": ["service-a"],
+            "order-api": ["service-b"],
+        }.get(service),
+    )
+    scoped = ToolContext(
+        tenant_id="t1",
+        registry=registry,
+        settings=settings,
+        now=lambda: NOW,
+        services=["payment-api", "order-api"],
+    )
+    tools = ToolRegistry(build_log_tools())
+
+    listed = await tools.execute("list_log_sources", {}, scoped)
+    assert listed.ok
+    assert "service-a:" in listed.content
+    assert "service-b:" in listed.content
+    assert "fake:" not in listed.content
+
+    searched = await tools.execute(
+        "log_search",
+        {"start": "2h", "limit": 50},
+        scoped,
+    )
+    assert searched.ok and searched.evidence
+    assert {item.source for item in searched.evidence} == {
+        "service-a",
+        "service-b",
+    }
+
+    blocked = await tools.execute(
+        "log_fields", {"source": "fake"}, scoped
+    )
+    assert not blocked.ok
+    assert "不在当前服务可用范围" in blocked.content
+
+
 async def test_aggregate_unsupported_source(ctx):
     class NoAgg(FakeSource):
         def capabilities(self):

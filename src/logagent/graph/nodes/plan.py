@@ -38,18 +38,26 @@ def _clamp_plan(plan: InvestigationPlan, deps: GraphDeps) -> InvestigationPlan:
     )
 
 
+def _selected_services(state: AgentState) -> list[str]:
+    """合并用户选中的多个服务与单服务字段，去重并保持顺序。"""
+    alert = state.get("alert")
+    services = [item for item in (state.get("services") or []) if item]
+    single = state.get("service") or (
+        alert.service if alert is not None else None
+    )
+    if single and single not in services:
+        services.insert(0, single)
+    return list(dict.fromkeys(services))
+
+
 def _fallback_plan(state: AgentState, deps: GraphDeps) -> InvestigationPlan:
     """规划失败时退回最近 1 小时的默认时间窗计划。"""
     now = deps.now()
-    alert = state.get("alert")
-    service = state.get("service") or (
-        alert.service if alert is not None else None
-    )
     return InvestigationPlan(
         objective=state.get("question", ""),
         start=now - timedelta(hours=1),
         end=now,
-        services=[service] if service else [],
+        services=_selected_services(state),
         keywords=[],
         notes="规划降级：使用默认时间窗",
     )
@@ -66,12 +74,15 @@ def make_plan_node(deps: GraphDeps):
 
         now = deps.now()
         alert = state.get("alert")
-        service_hint = state.get("service") or (
-            alert.service if alert is not None else None
+        selected_services = _selected_services(state)
+        service_hint = (
+            selected_services[0] if len(selected_services) == 1 else None
         )
+        # 获取上下文
         context: dict[str, Any] = {
             "question": state.get("question", ""),
             "service_hint": service_hint,
+            "services_hint": selected_services,
             "since_hint": state.get("since"),
             "until_hint": state.get("until"),
             "now_utc": now.isoformat(),
@@ -83,6 +94,7 @@ def make_plan_node(deps: GraphDeps):
                 else None
             ),
         }
+        # 拼接信息 加载对应的Plan.md文档
         messages = [
             ChatMessage(role="system", content=load_prompt("plan")),
             ChatMessage(role="user", content=json.dumps(context, ensure_ascii=False)),
@@ -91,6 +103,7 @@ def make_plan_node(deps: GraphDeps):
 
         plan: InvestigationPlan | None = None
         errors: list[NodeError] = []
+        # 尝试两次
         for attempt in range(2):
             try:
                 response = await deps.router.complete(
@@ -116,10 +129,15 @@ def make_plan_node(deps: GraphDeps):
                 else:
                     errors.append(NodeError(node="plan", message=f"计划解析失败: {exc}"))
                     budget.flag("plan_degraded")
-
+        #降级层一个小时的窗口
         if plan is None:
             plan = _fallback_plan(state, deps)
             budget.flag("plan_degraded")
+        elif selected_services:
+            merged = list(
+                dict.fromkeys([*plan.services, *selected_services])
+            )[:10]
+            plan = plan.model_copy(update={"services": merged})
 
         emit(
             {

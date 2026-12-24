@@ -15,12 +15,13 @@ from typing import Any
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from logagent.api.deps import require_api_token, tenant_id
 from logagent.api.queue import enqueue_job
 from logagent.api.sse import SSE_HEADERS, sse_message
+from logagent.catalog.models import SERVICE_NAME_PATTERN
 from logagent.config import get_settings
 from logagent.storage.db import get_db, session_scope
 from logagent.storage.models import AgentRun
@@ -40,9 +41,32 @@ _LLM_NOT_CONFIGURED = (
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
-    service: str | None = None
+    service: str | None = Field(default=None, max_length=128)
+    services: list[str] = Field(default_factory=list, max_length=20)
     since: str | None = Field(default=None, description="now / 30m / 2h / ISO8601")
     until: str | None = None
+
+    @field_validator("service")
+    @classmethod
+    def _normalize_service(cls, value: str | None) -> str | None:
+        """去除单服务字段首尾空白，空串视为未指定。"""
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("services")
+    @classmethod
+    def _normalize_services(cls, values: list[str]) -> list[str]:
+        """校验并去重多选服务名，保持用户选择顺序。"""
+        cleaned: list[str] = []
+        for value in values:
+            name = value.strip()
+            if not SERVICE_NAME_PATTERN.match(name):
+                raise ValueError(f"非法服务名: {value!r}")
+            if name not in cleaned:
+                cleaned.append(name)
+        return cleaned
 
 
 async def enqueue_run(run_id: str) -> None:
@@ -85,11 +109,16 @@ async def create_chat(
     if not (settings.llm_api_key and settings.llm_model):
         raise HTTPException(status_code=503, detail=_LLM_NOT_CONFIGURED)
 
+    payload = body.model_dump()
+    selected = list(payload.get("services") or [])
+    if payload.get("service") and payload["service"] not in selected:
+        selected.insert(0, payload["service"])
+    payload["services"] = selected
     run = AgentRun(
         tenant_id=tenant,
         kind="chat",
         status="queued",
-        input=body.model_dump(),
+        input=payload,
     )
     db.add(run)
     db.commit()

@@ -35,6 +35,7 @@ class AgentState(TypedDict, total=False):
     incident_id: str | None
     question: str
     service: str | None
+    services: list[str]
     since: str | None
     until: str | None
     alert: AlertPayload | None

@@ -25,10 +25,19 @@ from logagent.models.log import (
 )
 from logagent.sources.base import LogSource
 from logagent.sources.querying import aggregate_events, apply_query, get_field
-from logagent.utils.time import ensure_utc, utcnow
+from logagent.utils.time import ensure_utc
 
 _TIMESTAMP_AT_START = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
+)
+_NGINX_ACCESS_TIMESTAMP = re.compile(
+    r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]"
+)
+_NGINX_ERROR_TIMESTAMP = re.compile(
+    r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})"
+)
+_NGINX_REQUEST_STATUS = re.compile(
+    r'"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT) [^"]*" (\d{3})\b'
 )
 _LEVEL_IN_TEXT = re.compile(
     r"\b(TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL|CRITICAL)\b", re.IGNORECASE
@@ -94,6 +103,54 @@ def _stringify(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _parse_nginx_timestamp(line: str) -> datetime | None:
+    """解析 nginx 默认 access/error 日志时间戳，解析失败返回 None。"""
+    access_match = _NGINX_ACCESS_TIMESTAMP.search(line)
+    if access_match:
+        try:
+            return ensure_utc(
+                datetime.strptime(
+                    access_match.group(1), "%d/%b/%Y:%H:%M:%S %z"
+                )
+            )
+        except ValueError:
+            return None
+    error_match = _NGINX_ERROR_TIMESTAMP.match(line)
+    if error_match:
+        try:
+            return datetime.strptime(
+                error_match.group(1), "%Y/%m/%d %H:%M:%S"
+            ).replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
+
+
+def _text_timestamp(line: str) -> datetime | None:
+    """从纯文本行提取 ISO8601 或 nginx 日志时间戳。"""
+    match = _TIMESTAMP_AT_START.match(line)
+    if match:
+        parsed = _parse_timestamp(match.group(1))
+        if parsed is not None:
+            return parsed
+    return _parse_nginx_timestamp(line)
+
+
+def _text_level(line: str) -> str | None:
+    """识别文本日志级别；nginx access 行按 HTTP 状态码推导 4xx/5xx 级别。"""
+    match = _LEVEL_IN_TEXT.search(line)
+    if match:
+        return match.group(1)
+    status_match = _NGINX_REQUEST_STATUS.search(line)
+    if status_match:
+        status = int(status_match.group(1))
+        if status >= 500:
+            return "ERROR"
+        if status >= 400:
+            return "WARN"
+    return None
+
+
 class FileSource(LogSource):
     """JSONL / 纯文本日志文件适配器。
 
@@ -157,17 +214,20 @@ class FileSource(LogSource):
         ):
             return self._cache[2]
 
+        fallback_ts = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
         events: list[LogEvent] = []
         with self.path.open("r", encoding=self.encoding, errors="replace") as handle:
             for line_no, line in enumerate(handle, start=1):
-                event = self._parse_line(line, line_no)
+                event = self._parse_line(line, line_no, fallback_ts)
                 if event is not None:
                     events.append(event)
 
         self._cache = (stat.st_mtime_ns, stat.st_size, events)
         return events
 
-    def _parse_line(self, line: str, line_no: int) -> LogEvent | None:
+    def _parse_line(
+        self, line: str, line_no: int, fallback_ts: datetime
+    ) -> LogEvent | None:
         """解析单行：合法 JSON 对象走结构化映射，否则按纯文本规则解析。"""
         stripped = line.strip()
         if not stripped:
@@ -179,14 +239,18 @@ class FileSource(LogSource):
             payload = None
 
         if isinstance(payload, dict):
-            return self._from_mapping(payload, stripped, line_no)
-        return self._from_text(stripped, line_no)
+            return self._from_mapping(payload, stripped, line_no, fallback_ts)
+        return self._from_text(stripped, line_no, fallback_ts)
 
     def _from_mapping(
-        self, payload: dict[str, Any], raw: str, line_no: int
+        self,
+        payload: dict[str, Any],
+        raw: str,
+        line_no: int,
+        fallback_ts: datetime,
     ) -> LogEvent:
         """把 JSON 行映射为 LogEvent，未知字段收进 attrs。"""
-        timestamp = _parse_timestamp(_first(payload, _TS_KEYS)) or utcnow()
+        timestamp = _parse_timestamp(_first(payload, _TS_KEYS)) or fallback_ts
         message = _first(payload, _MESSAGE_KEYS)
         attrs: dict[str, Any] = {}
         raw_attrs = payload.get("attrs")
@@ -210,21 +274,17 @@ class FileSource(LogSource):
             raw=raw,
         )
 
-    def _from_text(self, line: str, line_no: int) -> LogEvent:
-        """把纯文本行解析为 LogEvent，尝试识别行首时间戳与日志级别。"""
-        timestamp = utcnow()
-        match = _TIMESTAMP_AT_START.match(line)
-        if match:
-            parsed = _parse_timestamp(match.group(1))
-            if parsed is not None:
-                timestamp = parsed
-
-        level_match = _LEVEL_IN_TEXT.search(line)
+    def _from_text(
+        self, line: str, line_no: int, fallback_ts: datetime
+    ) -> LogEvent:
+        """把纯文本行解析为 LogEvent，识别时间戳与级别，缺失时回落文件 mtime。"""
+        timestamp = _text_timestamp(line) or fallback_ts
+        level = _text_level(line)
         return LogEvent(
             id=f"{self.name}:{line_no}",
             ts=timestamp,
             service=self.default_service,
-            level=normalize_level(level_match.group(1)) if level_match else None,
+            level=normalize_level(level) if level else None,
             message=line,
             raw=line,
         )
