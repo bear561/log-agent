@@ -151,6 +151,97 @@ def test_analyze_enqueue_failure_reports_queued_false(
         assert session.get(Incident, incident_id).status == "analyzing"
 
 
+def test_analyze_force_discards_pending_review_and_requeues(
+    incidents_client,
+):
+    """待人工确认卡死时，force=true 丢弃草稿并重跑；默认仍拒绝并发重跑。"""
+    report = {"needs_human": True, "summary": "draft"}
+    with incidents_client.session_factory() as session:
+        incident_id = _incident(
+            session, status="analyzing", report=report
+        ).id
+
+    assert (
+        incidents_client.post(
+            f"/v1/incidents/{incident_id}/analyze",
+            headers={"X-Tenant-Id": "t1"},
+        ).status_code
+        == 409
+    )
+
+    response = incidents_client.post(
+        f"/v1/incidents/{incident_id}/analyze?force=true",
+        headers={"X-Tenant-Id": "t1", "X-Actor": "alice"},
+    )
+    assert response.status_code == 202
+    assert response.json() == {
+        "incident_id": incident_id,
+        "status": "analyzing",
+        "queued": True,
+    }
+    jobs = incidents_client.jobs
+    assert jobs[-1][0] == "analyze_incident"
+    assert jobs[-1][1] == ("t1", incident_id)
+
+    with incidents_client.session_factory() as session:
+        row = session.get(Incident, incident_id)
+        assert row is not None and row.status == "analyzing"
+        # 草稿内容保留，但不再可被 /review 恢复（重跑会删除检查点线程）。
+        assert row.report["summary"] == "draft"
+        assert row.report["needs_human"] is False
+        audits = (
+            session.query(AuditLog)
+            .filter(AuditLog.action == "incident.analyze_requested")
+            .all()
+        )
+        assert audits[-1].detail["force"] is True
+        assert audits[-1].detail["discarded_pending_review"] is True
+
+    assert (
+        incidents_client.post(
+            f"/v1/incidents/{incident_id}/review",
+            headers={"X-Tenant-Id": "t1"},
+            json={"decision": "approved"},
+        ).status_code
+        == 409
+    )
+
+
+def test_analyze_force_requeues_failed_analysis_but_not_closed(
+    incidents_client,
+):
+    """分析任务失败后卡在 analyzing：force 可重跑；已关闭事故仍拒绝。"""
+    with incidents_client.session_factory() as session:
+        stuck = _incident(session, status="analyzing", report=None)
+        closed = _incident(session, status="closed")
+        ids = (stuck.id, closed.id)
+
+    stuck_id, closed_id = ids
+    response = incidents_client.post(
+        f"/v1/incidents/{stuck_id}/analyze?force=true",
+        headers={"X-Tenant-Id": "t1"},
+    )
+    assert response.status_code == 202
+    assert response.json()["queued"] is True
+
+    assert (
+        incidents_client.post(
+            f"/v1/incidents/{closed_id}/analyze?force=true",
+            headers={"X-Tenant-Id": "t1"},
+        ).status_code
+        == 409
+    )
+
+    with incidents_client.session_factory() as session:
+        audits = (
+            session.query(AuditLog)
+            .filter(AuditLog.action == "incident.analyze_requested")
+            .all()
+        )
+        assert audits[-1].detail["force"] is True
+        assert audits[-1].detail["discarded_pending_review"] is False
+
+
 def test_review_endpoint_validates_state_and_enqueues_resume(incidents_client):
     report = {"needs_human": True, "summary": "draft"}
     with incidents_client.session_factory() as session:

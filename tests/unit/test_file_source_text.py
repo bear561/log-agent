@@ -76,6 +76,40 @@ async def test_nginx_access_and_error_logs_are_parsed(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_multiline_stack_trace_inherits_head_timestamp(tmp_path) -> None:
+    path = tmp_path / "app.log"
+    path.write_text(
+        "2026-12-02 10:00:00 ERROR request failed\n"
+        "\tat com.example.Foo.bar(Foo.java:10)\n"
+        "Caused by: java.lang.IllegalStateException: boom\n"
+        "\tat com.example.Baz.qux(Baz.java:20)\n"
+        "2026-12-02 10:00:01 INFO recovered\n",
+        encoding="utf-8",
+    )
+    source = FileSource(path, default_service="payment-api")
+
+    events = await source.search(
+        LogQuery(
+            start=datetime(2026, 12, 2, 9, 0, tzinfo=UTC),
+            end=datetime(2026, 12, 2, 11, 0, tzinfo=UTC),
+            order="asc",
+        )
+    )
+
+    assert len(events) == 2
+    error, info = events
+    assert error.id == "file:1"
+    assert error.ts == datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+    assert error.level == "error"
+    assert error.service == "payment-api"
+    assert "Foo.java:10" in error.message
+    assert "Caused by" in error.message
+    assert error.message.count("\n") == 3
+    assert info.ts == datetime(2026, 12, 2, 10, 0, 1, tzinfo=UTC)
+    assert info.level == "info"
+
+
+@pytest.mark.asyncio
 async def test_plain_text_without_timestamp_uses_file_mtime(tmp_path) -> None:
     path = tmp_path / "app.log"
     path.write_text("line without any timestamp\n", encoding="utf-8")

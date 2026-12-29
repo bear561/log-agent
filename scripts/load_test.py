@@ -3,7 +3,7 @@
 @File    : scripts/load_test.py
 @Time    : 2026-12-19
 @Author  : Xiong Jie
-@Desc    : P5 负载脚本：千级告警/天入库回放，输出去重率与延迟门禁
+@Desc    : P5 回放脚本：千级告警入库回放，输出去重率与延迟门禁（SQLite 内存库，非并发性能基线）
 """
 
 from __future__ import annotations

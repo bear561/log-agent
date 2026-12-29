@@ -45,6 +45,7 @@ from logagent.storage.models import (
     Service,
 )
 from logagent.tools.base import Tool, ToolContext, ToolResult
+from logagent.utils.excerpt import truncate_middle
 from logagent.utils.time import ensure_utc, parse_time
 
 logger = structlog.get_logger(__name__)
@@ -850,7 +851,7 @@ async def _code_search(
             kind=EvidenceKind.CODE,
             source=repo_name,
             locator=f"{repo_name}@{hit.commit}:{hit.path}:{hit.start_line}",
-            excerpt=redact(hit.content)[:2000],
+            excerpt=truncate_middle(redact(hit.content), 2000),
             query=args.query,
             score=hit.score,
         )
@@ -1029,7 +1030,7 @@ async def _symbol_lookup(
                 end_line=sym.end_line,
                 signature=sym.signature,
                 doc=sym.doc,
-                excerpt=redact("\n".join(parts))[:2000],
+                excerpt=truncate_middle(redact("\n".join(parts)), 2000),
             )
             refs: list[GrepMatch] = []
             grep_failed = False
@@ -1194,7 +1195,7 @@ async def _read_code(args: ReadCodeArgs, ctx: ToolContext) -> ToolResult:
             ok=False,
             content=f"无法读取 {repo_name}@{args.commit}: {payload}",
         )
-    excerpt = redact(payload)[:2000]
+    excerpt = truncate_middle(redact(payload), 2000)
     ev = Evidence(
         id=ctx.new_evidence_id(),
         kind=EvidenceKind.CODE,
@@ -1410,9 +1411,10 @@ async def _recent_changes(
         files_text = "; ".join(
             _display_text(item, 160) for item in summary.files
         )
-        excerpt = redact(
-            summary.message + ("\n" + files_text if files_text else "")
-        )[:2000]
+        excerpt = truncate_middle(
+            redact(summary.message + ("\n" + files_text if files_text else "")),
+            2000,
+        )
         ev = Evidence(
             id=ctx.new_evidence_id(),
             kind=EvidenceKind.CODE,
@@ -1548,13 +1550,16 @@ async def _blame(args: BlameArgs, ctx: ToolContext) -> ToolResult:
             f"{repo_name}@{full_sha}:{args.path}:"
             f"{first.line}-{last.line}"
         )
-        excerpt = redact(
-            "\n".join(
-                f"{item.line} {item.sha} {item.author} "
-                f"{item.summary} {item.content}"
-                for item in group
-            )
-        )[:2000]
+        excerpt = truncate_middle(
+            redact(
+                "\n".join(
+                    f"{item.line} {item.sha} {item.author} "
+                    f"{item.summary} {item.content}"
+                    for item in group
+                )
+            ),
+            2000,
+        )
         ev = Evidence(
             id=ctx.new_evidence_id(),
             kind=EvidenceKind.CODE,

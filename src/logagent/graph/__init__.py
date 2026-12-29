@@ -12,16 +12,24 @@ from logagent.graph.budget import BudgetState
 from logagent.graph.build import build_graph
 from logagent.graph.checkpointer import make_checkpointer
 from logagent.graph.deps import GraphDeps
-from logagent.graph.runner import final_state, iter_run_events, run_config
+from logagent.graph.runner import (
+    ExecutionPlan,
+    final_state,
+    iter_run_events,
+    resolve_graph_input,
+    run_config,
+)
 from logagent.graph.state import AgentState
 
 __all__ = [
     "AgentState",
     "BudgetState",
+    "ExecutionPlan",
     "GraphDeps",
     "build_graph",
     "final_state",
     "iter_run_events",
     "make_checkpointer",
+    "resolve_graph_input",
     "run_config",
 ]

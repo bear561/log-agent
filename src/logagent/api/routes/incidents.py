@@ -288,23 +288,42 @@ class ReviewRequest(BaseModel):
 async def analyze_incident_endpoint(
     incident_id: str,
     request: Request,
+    force: bool = Query(
+        default=False,
+        description=(
+            "分析中（含等待人工确认）时强制重跑：丢弃待确认草稿并重置检查点；"
+            "仅在确认没有在途分析时使用"
+        ),
+    ),
     tenant: str = Depends(tenant_id),
     actor: str = Depends(actor_name),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """手动触发事故重新分析：推进到 analyzing 并入队任务。"""
+    """手动触发事故分析：推进到 analyzing 并入队任务。
+
+    分析中默认返回 409，避免与在途任务并发写同一检查点线程；``force=true``
+    是卡死场景（待确认草稿无人处理、分析任务已失败）的逃生口。
+    """
     incident = _get_incident(db, incident_id, tenant)
     status = IncidentStatus(incident.status)
     if status is IncidentStatus.CLOSED:
         raise HTTPException(status_code=409, detail="incident is closed")
-    if status is IncidentStatus.ANALYZING:
+    if status is IncidentStatus.ANALYZING and not force:
         raise HTTPException(
             status_code=409, detail="analysis already in progress"
         )
-    try:
-        transition_incident(incident, IncidentStatus.ANALYZING, now=utcnow())
-    except InvalidTransition as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    report = incident.report
+    pending_review = isinstance(report, dict) and bool(
+        report.get("needs_human")
+    )
+    if force and isinstance(report, dict) and pending_review:
+        # 重跑任务会删除检查点线程，旧草稿不能再被 /review 恢复。
+        incident.report = {**report, "needs_human": False}
+    if status is not IncidentStatus.ANALYZING:
+        try:
+            transition_incident(incident, IncidentStatus.ANALYZING, now=utcnow())
+        except InvalidTransition as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     record_audit(
         db,
         tenant_id=tenant,
@@ -312,7 +331,12 @@ async def analyze_incident_endpoint(
         action="incident.analyze_requested",
         resource_type="incident",
         resource_id=incident.id,
-        detail={"from": status.value, "to": "analyzing"},
+        detail={
+            "from": status.value,
+            "to": "analyzing",
+            "force": force,
+            "discarded_pending_review": force and pending_review,
+        },
         ip=request.client.host if request.client else None,
     )
     db.commit()
@@ -330,7 +354,9 @@ async def analyze_incident_endpoint(
             "incident.analysis_enqueue_failed", incident_id=incident.id
         )
     if queued:
-        INCIDENT_REANALYSIS.labels("manual").inc()
+        INCIDENT_REANALYSIS.labels(
+            "manual_forced" if force else "manual"
+        ).inc()
     return {
         "incident_id": incident.id,
         "status": incident.status,

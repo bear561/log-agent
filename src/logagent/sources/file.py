@@ -202,7 +202,7 @@ class FileSource(LogSource):
         return self.path.is_file()
 
     def _load(self) -> list[LogEvent]:
-        """逐行解析文件，并按 mtime/size 缓存解析结果避免重复读取。"""
+        """逐行解析文件，按 mtime/size 缓存；续行并入上一条时间戳事件。"""
         if not self.path.is_file():
             return []
 
@@ -216,31 +216,63 @@ class FileSource(LogSource):
 
         fallback_ts = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
         events: list[LogEvent] = []
+        pending_line_no: int | None = None
+        pending_ts: datetime | None = None
+        pending_level: str | None = None
+        pending_lines: list[str] = []
+
+        def flush() -> None:
+            """把已累积的文本块落为单个事件并重置状态。"""
+            nonlocal pending_line_no, pending_ts, pending_level, pending_lines
+            if pending_line_no is not None and pending_ts is not None:
+                events.append(
+                    self._from_text_block(
+                        pending_line_no,
+                        pending_lines,
+                        pending_ts,
+                        pending_level,
+                    )
+                )
+            pending_line_no = None
+            pending_ts = None
+            pending_level = None
+            pending_lines = []
+
         with self.path.open("r", encoding=self.encoding, errors="replace") as handle:
             for line_no, line in enumerate(handle, start=1):
-                event = self._parse_line(line, line_no, fallback_ts)
-                if event is not None:
-                    events.append(event)
-
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                payload: Any = None
+                try:
+                    payload = json.loads(stripped)
+                except json.JSONDecodeError:
+                    payload = None
+                if isinstance(payload, dict):
+                    flush()
+                    events.append(
+                        self._from_mapping(
+                            payload, stripped, line_no, fallback_ts
+                        )
+                    )
+                    continue
+                timestamp = _text_timestamp(stripped)
+                if timestamp is not None:
+                    flush()
+                    pending_line_no = line_no
+                    pending_ts = timestamp
+                    pending_level = _text_level(stripped)
+                    pending_lines = [stripped]
+                elif pending_line_no is not None:
+                    # 无时间戳的续行（如 Java 堆栈）归属到上一条带时间戳事件。
+                    pending_lines.append(stripped)
+                else:
+                    events.append(
+                        self._from_text(stripped, line_no, fallback_ts)
+                    )
+        flush()
         self._cache = (stat.st_mtime_ns, stat.st_size, events)
         return events
-
-    def _parse_line(
-        self, line: str, line_no: int, fallback_ts: datetime
-    ) -> LogEvent | None:
-        """解析单行：合法 JSON 对象走结构化映射，否则按纯文本规则解析。"""
-        stripped = line.strip()
-        if not stripped:
-            return None
-
-        try:
-            payload = json.loads(stripped)
-        except json.JSONDecodeError:
-            payload = None
-
-        if isinstance(payload, dict):
-            return self._from_mapping(payload, stripped, line_no, fallback_ts)
-        return self._from_text(stripped, line_no, fallback_ts)
 
     def _from_mapping(
         self,
@@ -274,19 +306,33 @@ class FileSource(LogSource):
             raw=raw,
         )
 
-    def _from_text(
-        self, line: str, line_no: int, fallback_ts: datetime
+    def _from_text_block(
+        self,
+        line_no: int,
+        lines: list[str],
+        timestamp: datetime,
+        level: str | None,
     ) -> LogEvent:
-        """把纯文本行解析为 LogEvent，识别时间戳与级别，缺失时回落文件 mtime。"""
-        timestamp = _text_timestamp(line) or fallback_ts
-        level = _text_level(line)
+        """把一组纯文本行（首行带时间戳或单行无时间戳）构造为单个事件。"""
+        message = "\n".join(lines)
         return LogEvent(
             id=f"{self.name}:{line_no}",
             ts=timestamp,
             service=self.default_service,
             level=normalize_level(level) if level else None,
-            message=line,
-            raw=line,
+            message=message,
+            raw=message,
+        )
+
+    def _from_text(
+        self, line: str, line_no: int, fallback_ts: datetime
+    ) -> LogEvent:
+        """把单行无时间戳纯文本解析为 LogEvent，缺失时回落文件 mtime。"""
+        return self._from_text_block(
+            line_no,
+            [line],
+            _text_timestamp(line) or fallback_ts,
+            _text_level(line),
         )
 
     # 保留用于调试/内省。

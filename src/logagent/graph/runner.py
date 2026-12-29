@@ -9,12 +9,36 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, NamedTuple
+
+
+class ExecutionPlan(NamedTuple):
+    """一次图调用的执行计划：传给图的输入，以及是否需要真正执行。"""
+
+    graph_input: Any
+    should_execute: bool
 
 
 def run_config(thread_id: str) -> dict[str, Any]:
     """生成 LangGraph 调用配置：thread_id 同时用作检查点与事件流隔离键。"""
     return {"configurable": {"thread_id": thread_id}}
+
+
+async def resolve_graph_input(graph, thread_id: str, state: Any) -> ExecutionPlan:
+    """按检查点状态决定本次调用如何执行。
+
+    - 存在待执行节点（崩溃或中断）：``(None, True)``，从最后一个检查点续跑；
+    - 检查点已跑完（结果尚未落库）：``(None, False)``，直接复用最终状态。
+      用新输入重跑会把上一轮的 ``pending_evidence``（``operator.add`` reducer）
+      合并进新一轮，并重复消耗 token；
+    - 无检查点：``(state, True)``，全新执行。
+    """
+    existing = await graph.aget_state(run_config(thread_id))
+    if existing.next:
+        return ExecutionPlan(None, True)
+    if existing.values:
+        return ExecutionPlan(None, False)
+    return ExecutionPlan(state, True)
 
 
 async def iter_run_events(
@@ -41,4 +65,10 @@ async def final_state(graph, thread_id: str):
     return await graph.aget_state(run_config(thread_id))
 
 
-__all__ = ["final_state", "iter_run_events", "run_config"]
+__all__ = [
+    "ExecutionPlan",
+    "final_state",
+    "iter_run_events",
+    "resolve_graph_input",
+    "run_config",
+]

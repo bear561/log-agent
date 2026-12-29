@@ -26,7 +26,7 @@ from logagent.graph import (
     final_state,
     iter_run_events,
     make_checkpointer,
-    run_config,
+    resolve_graph_input,
 )
 from logagent.graph.state import AgentState
 from logagent.im.bot import reply_to_im_if_requested
@@ -50,6 +50,7 @@ from logagent.worker.notifications import (
     deliver_notification,
     retry_pending_notifications,
 )
+from logagent.worker.scanner import scan_anomaly_logs
 
 # 必须在 arq 创建事件循环前执行（Windows 上的 psycopg 异步）。
 use_selector_event_loop()
@@ -170,11 +171,16 @@ async def run_chat(ctx: dict[str, Any], run_id: str) -> None:
     try:
         async with make_checkpointer(settings) as checkpointer:
             graph = build_graph(deps, checkpointer)
-            # 重试的任务会看到检查点中的待执行节点：用 None 输入继续，而不是从 START 重来。
-            existing = await graph.aget_state(run_config(run_id))
-            input_state = None if existing.next else _input_state(run_id, run)
-            async for event in iter_run_events(graph, input_state, run_id):
-                await sink.publish(event)
+            # 重试语义：待执行节点用 None 输入从检查点续跑；检查点已跑完（结果未落库）
+            # 则直接复用最终状态，不重跑；无检查点才从 START 全新执行。
+            plan = await resolve_graph_input(
+                graph, run_id, _input_state(run_id, run)
+            )
+            if plan.should_execute:
+                async for event in iter_run_events(
+                    graph, plan.graph_input, run_id
+                ):
+                    await sink.publish(event)
             snapshot = await final_state(graph, run_id)
             values = snapshot.values
             answer = values.get("answer")
@@ -258,7 +264,10 @@ class WorkerSettings:
         analyze_incident,
         resume_incident_review,
     ]
-    cron_jobs = [cron(retry_pending_notifications, second=0)]
+    cron_jobs = [
+        cron(retry_pending_notifications, second=0),
+        cron(scan_anomaly_logs, second=30),
+    ]
     job_timeout = get_settings().worker_job_timeout_seconds
     max_tries = 3
     keep_result = 3600

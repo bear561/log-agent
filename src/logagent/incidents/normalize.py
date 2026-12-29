@@ -148,7 +148,7 @@ def normalize_alerts(
 
     整包先校验再返回，任何一条非法都不会产生部分结果。
     """
-    if provider not in {"alertmanager", "grafana", "generic"}:
+    if provider not in {"alertmanager", "grafana", "generic", "scanner"}:
         raise UnsupportedProvider(f"不支持的告警平台: {provider}")
     if not isinstance(payload, dict):
         raise AlertNormalizationError("告警负载必须是 JSON 对象")

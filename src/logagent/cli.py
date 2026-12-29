@@ -157,6 +157,71 @@ def sources() -> None:
     asyncio.run(run())
 
 
+@app.command("scan")
+def scan_logs(
+    tenant: str | None = typer.Option(
+        None, "--tenant", help="租户 ID（默认扫描所有启用服务的租户）"
+    ),
+    rules: str | None = typer.Option(
+        None, "--rules", help="扫描规则 YAML 路径"
+    ),
+    enqueue: bool = typer.Option(
+        True, "--enqueue/--no-enqueue", help="是否入队通知与分析任务"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="输出扫描报告 JSON"),
+) -> None:
+    """同步执行一次异常日志扫描，命中规则时创建事故并触发报告。"""
+    from logagent.api.queue import close_arq_pool, enqueue_job
+    from logagent.scanners import ScanRuleError, load_scan_rules, scan_anomalies
+
+    settings = get_settings()
+    try:
+        loaded = load_scan_rules(rules or settings.scan_rules_path)
+    except ScanRuleError as exc:
+        typer.echo(f"规则加载失败: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    async def run():
+        async def _enqueue(function, args, job_id):
+            await enqueue_job(function, *args, job_id=job_id)
+
+        try:
+            return await scan_anomalies(
+                settings,
+                tenant_id=tenant,
+                rules=loaded,
+                enqueue=_enqueue if enqueue else None,
+            )
+        finally:
+            if enqueue:
+                await close_arq_pool()
+
+    try:
+        report = asyncio.run(run())
+    except Exception as exc:
+        typer.echo(f"扫描失败: {redact(str(exc))[:500]}", err=True)
+        raise typer.Exit(1) from exc
+
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    typer.echo(
+        f"scan tenants={report.scanned_tenants} "
+        f"services={report.scanned_services} "
+        f"findings={len(report.findings)} "
+        f"skipped_active={report.skipped_active} "
+        f"errors={len(report.errors)}"
+    )
+    for item in report.findings:
+        typer.echo(
+            f"  - {item.tenant_id}/{item.service} rule={item.rule} "
+            f"matched={item.matched} threshold={item.threshold} "
+            f"incident={item.incident_id} decision={item.decision}"
+        )
+    for error in report.errors:
+        typer.echo(f"WARN {error}", err=True)
+
+
 @app.command()
 def chat(
     question: str = typer.Argument(..., help="排查问题，如『payment-api 最近为什么超时』"),

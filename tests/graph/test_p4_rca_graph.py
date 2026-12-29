@@ -435,7 +435,7 @@ async def test_alert_rca_end_to_end_with_parallel_log_and_code(
     assert isinstance(report, IncidentReport)
     assert report.confidence is Confidence.HIGH
     assert report.needs_human is False
-    assert report.prompt_version == "v20261219"
+    assert report.prompt_version == "v20261225"
     assert report.model == "fake-strong"
     assert report.dangling_evidence_ids() == []
     kinds = {item.kind for item in report.evidence}

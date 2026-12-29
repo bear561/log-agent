@@ -150,7 +150,7 @@ def test_checkpoint_serializer_roundtrips_p4_types():
 
 
 def test_prompt_version_and_new_prompts_load():
-    assert PROMPT_VERSION == "v20261219"
+    assert PROMPT_VERSION == "v20261225"
     for name in (
         "plan",
         "log_analyst",

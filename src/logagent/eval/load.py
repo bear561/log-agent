@@ -3,7 +3,7 @@
 @File    : src/logagent/eval/load.py
 @Time    : 2026-12-19
 @Author  : Xiong Jie
-@Desc    : 告警入库负载回放：千级告警/天、去重率与 P95 延迟基线
+@Desc    : 告警入库回放：去重率与幂等正确性基线（SQLite 内存库，非并发性能数据）
 """
 
 from __future__ import annotations

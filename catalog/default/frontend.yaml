@@ -1,0 +1,14 @@
+service: frontend
+repos:
+- provider: generic
+  project: zhiwei
+  path_prefix: frontend
+  language: javascript
+  url: file:///D:/projects/ZhiWei
+log_sources:
+- frontend-access
+- frontend-err
+deploys:
+  prod:
+    commit: e535aa8d7482f00ae2f7482127f2bc48dd9476e6
+owners: []

@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     notification_timeout_seconds: float = 10.0
     notification_max_attempts: int = 5
 
+    # 定时日志异常扫描
+    scan_enabled: bool = False
+    scan_interval_seconds: int = 60
+    scan_lookback_minutes: int = 5
+    scan_rules_path: str | None = None
+
     # 代码情报
     repo_cache_dir: str = "./data/repos"
     catalog_dir: str = "./catalog"

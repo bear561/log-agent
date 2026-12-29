@@ -86,7 +86,7 @@ def _report(*, evidence_count=1, review=None):
         confidence=Confidence.LOW,
         evidence=evidence,
         missing_evidence=["code"],
-        prompt_version="v20261219",
+        prompt_version="v20261225",
         model="m",
         review_decision=review,
     )
@@ -363,7 +363,7 @@ def test_worker_analyze_incident_persists_report(
         assert row.report is not None
         assert row.report["summary"] == "草稿摘要"
         assert row.report["confidence"] == "low"
-        assert row.report["prompt_version"] == "v20261219"
+        assert row.report["prompt_version"] == "v20261225"
         assert row.report["model"] == "m"
         assert "log" in row.report["missing_evidence"]
         assert "code" in row.report["missing_evidence"]
@@ -419,6 +419,56 @@ def test_worker_human_review_interrupt_then_resume(
         assert row.report["review_comment"] == "确认 [REDACTED:email]"
         actions = [entry.action for entry in session.query(AuditLog)]
         assert "incident.analyzed" in actions
+
+
+def test_delete_thread_clears_checkpoint_for_fresh_analysis():
+    class Saver:
+        def __init__(self) -> None:
+            self.deleted: list[str] = []
+
+        async def adelete_thread(self, thread_id: str) -> None:
+            self.deleted.append(thread_id)
+
+    saver = Saver()
+    import asyncio
+
+    asyncio.run(
+        worker_analysis._delete_thread(saver, "incident:inc-1")
+    )
+    assert saver.deleted == ["incident:inc-1"]
+
+
+def test_worker_retry_after_completion_reuses_checkpoint(
+    session_factory, session_scope_factory, monkeypatch
+):
+    """图已跑完但结果未落库后的任务重试：复用检查点，不重跑、不合并旧证据。"""
+    now = utcnow()
+    with session_factory() as session:
+        incident = _incident(session, status="open")
+        incident.window_start = now - timedelta(minutes=30)
+        incident.window_end = now
+        session.commit()
+        incident_id = incident.id
+    settings = _worker_settings()
+    router = _WorkerRouter(now)
+    _patch_worker(monkeypatch, session_scope_factory, settings, router)
+
+    import asyncio
+
+    asyncio.run(worker_analysis.analyze_incident({}, "t1", incident_id))
+    calls_after_first = len(router.calls)
+
+    # 模拟重试（job_try=2）：脚本化 router 已无剩余响应，重跑会直接失败。
+    asyncio.run(
+        worker_analysis.analyze_incident({"job_try": 2}, "t1", incident_id)
+    )
+
+    assert len(router.calls) == calls_after_first
+    with session_factory() as session:
+        row = session.get(Incident, incident_id)
+        assert row is not None
+        assert row.status == IncidentStatus.ANALYZED.value
+        assert row.report["summary"] == "草稿摘要"
 
 
 def test_worker_settings_registers_analysis_jobs():

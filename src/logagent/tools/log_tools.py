@@ -20,6 +20,7 @@ from logagent.models.incident import Evidence, EvidenceKind
 from logagent.models.log import LogEvent, LogQuery
 from logagent.sources.base import LogSource
 from logagent.tools.base import Tool, ToolContext, ToolResult
+from logagent.utils.excerpt import summarize_stack_trace
 from logagent.utils.time import parse_time
 
 UNTRUSTED_OPEN = "<untrusted_log_data>"
@@ -102,7 +103,7 @@ def _event_evidence(
         kind=EvidenceKind.LOG,
         source=source.name,
         locator=f"{source.name}:{event.id or event.ts.isoformat()}",
-        excerpt=_event_excerpt(event)[:2000],
+        excerpt=summarize_stack_trace(_event_excerpt(event), 2000),
         query=query.model_dump_json(),
     )
 

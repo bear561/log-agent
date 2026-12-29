@@ -57,6 +57,57 @@ async def test_search_window(tools, ctx):
     assert result.evidence[0].query is not None
 
 
+async def test_search_long_stack_evidence_keeps_app_frames():
+    from logagent.models.log import LogEvent
+
+    framework = "\n".join(
+        f"\tat org.springframework.data.redis.Frame{index}.call(Frame.java:{index})"
+        for index in range(25)
+    )
+    message = (
+        "2026-12-24T10:47:16Z ERROR RedisSystemException: Error in execution\n"
+        f"{framework}\n"
+        "\tat com.zhiwei.service.impl.VoucherOrderServiceImpl."
+        "seckillVoucher(VoucherOrderServiceImpl.java:285)\n"
+        "\tat com.zhiwei.agent.controller.AgentOrderController."
+        "confirm(AgentOrderController.java:49)\n"
+        "Caused by: io.lettuce.core.RedisCommandExecutionException: "
+        "ERR user_script:19: attempt to compare nil with number\n"
+    )
+    event = LogEvent(
+        id="stack-1",
+        ts=NOW,
+        service="payment-api",
+        level="error",
+        message=message,
+    )
+    settings = Settings(_env_file=None, environment="test")
+    context = ToolContext(
+        tenant_id="t1",
+        registry=SourceRegistry([FakeSource(events=[event], now=NOW)]),
+        settings=settings,
+        now=lambda: NOW,
+    )
+    registry = ToolRegistry(build_log_tools())
+    result = await registry.execute(
+        "log_search",
+        {
+            "services": ["payment-api"],
+            "levels": ["error"],
+            "start": "1h",
+            "end": "now",
+            "limit": 10,
+        },
+        context,
+    )
+    assert result.ok and result.evidence
+    excerpt = result.evidence[0].excerpt
+    assert len(excerpt) <= 2000
+    assert "VoucherOrderServiceImpl.seckillVoucher" in excerpt
+    assert "AgentOrderController.confirm" in excerpt
+    assert "ERR user_script:19" in excerpt
+
+
 async def test_search_invalid_window(tools, ctx):
     result = await tools.execute(
         "log_search", {"start": "now", "end": "2h"}, ctx

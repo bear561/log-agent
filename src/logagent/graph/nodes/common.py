@@ -16,7 +16,8 @@ from langgraph.config import get_stream_writer
 from pydantic import BaseModel
 
 from logagent.llm.untrusted import escape_untrusted_tags
-from logagent.models.incident import Evidence
+from logagent.models.incident import Evidence, EvidenceKind
+from logagent.utils.excerpt import summarize_stack_trace, truncate_middle
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -46,13 +47,30 @@ def parse_json_model(model: type[ModelT], text: str) -> ModelT:
     return model.model_validate(payload)
 
 
-def render_evidence_catalog(evidence: list[Evidence], max_excerpt: int = 600) -> str:
+_CATALOG_EXCERPT_LIMITS = {
+    EvidenceKind.LOG: 1200,
+    EvidenceKind.CODE: 1200,
+}
+_CATALOG_DEFAULT_EXCERPT = 600
+
+
+def render_evidence_catalog(
+    evidence: list[Evidence], max_excerpt: int | None = None
+) -> str:
     """把证据列表渲染为带不可信内容包裹标记的目录文本，供模型引用。"""
     if not evidence:
         return "<evidence_catalog empty=\"true\" />"
     lines: list[str] = []
     for item in evidence:
-        excerpt = item.excerpt[:max_excerpt]
+        limit = (
+            max_excerpt
+            if max_excerpt is not None
+            else _CATALOG_EXCERPT_LIMITS.get(item.kind, _CATALOG_DEFAULT_EXCERPT)
+        )
+        if item.kind is EvidenceKind.LOG:
+            excerpt = summarize_stack_trace(item.excerpt, limit)
+        else:
+            excerpt = truncate_middle(item.excerpt, limit)
         lines.append(
             f"[{item.id}] kind={item.kind.value} source={item.source} "
             f"locator={item.locator}\n{excerpt}"

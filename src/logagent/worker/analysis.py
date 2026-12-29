@@ -23,6 +23,7 @@ from logagent.graph import (
     final_state,
     iter_run_events,
     make_checkpointer,
+    resolve_graph_input,
     run_config,
 )
 from logagent.graph.nodes.finalize import build_incident_report
@@ -83,6 +84,21 @@ def _mark_analyzing(tenant_id: str, incident_id: str) -> Any | None:
         return incident
 
 
+async def _delete_thread(checkpointer: Any, thread_id: str) -> None:
+    """删除指定 thread 的旧检查点，供手动重新分析时重新取证。"""
+    import inspect
+
+    deleter = getattr(checkpointer, "adelete_thread", None)
+    if callable(deleter):
+        result = deleter(thread_id)
+        if inspect.isawaitable(result):
+            await result
+        return
+    sync_deleter = getattr(checkpointer, "delete_thread", None)
+    if callable(sync_deleter):
+        sync_deleter(thread_id)
+
+
 async def _execute_graph(
     settings: Settings,
     *,
@@ -91,6 +107,7 @@ async def _execute_graph(
     tenant_id: str,
     state: Any | None = None,
     resume: dict[str, Any] | None = None,
+    fresh: bool = False,
 ) -> Any | None:
     """按初始状态或人工确认 Command 执行图；返回最终状态快照。"""
     deps = GraphDeps(
@@ -109,16 +126,29 @@ async def _execute_graph(
         ),
     )
     async with make_checkpointer(settings) as checkpointer:
+        if fresh:
+            # 新的分析任务（含手动重跑）必须清理旧 thread 状态，
+            # 否则带 reducer 的 pending_evidence 会把旧证据合并进新报告。
+            await _delete_thread(checkpointer, thread_id)
         graph = build_graph(deps, checkpointer)
         if resume is not None:
             current = await graph.aget_state(run_config(thread_id))
             if not current.interrupts:
                 return None
             graph_input: Any = Command(resume=resume)
-        else:
+            should_execute = True
+        elif fresh:
             graph_input = state
-        async for _event in iter_run_events(graph, graph_input, thread_id):
-            pass
+            should_execute = True
+        else:
+            # 任务重试：待执行节点从检查点续跑；检查点已跑完则复用最终状态，
+            # 不重跑（避免重复消耗 token 与上一轮证据残留）。
+            plan = await resolve_graph_input(graph, thread_id, state)
+            graph_input = plan.graph_input
+            should_execute = plan.should_execute
+        if should_execute:
+            async for _event in iter_run_events(graph, graph_input, thread_id):
+                pass
         return await final_state(graph, thread_id)
 
 
@@ -191,6 +221,7 @@ async def analyze_incident(
             thread_id=thread_id,
             tenant_id=tenant_id,
             state=state,
+            fresh=int(ctx.get("job_try", 1) or 1) <= 1,
         )
         if snapshot is None:
             return
