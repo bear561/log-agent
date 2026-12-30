@@ -17,8 +17,8 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from logagent.models.log import LogQuery
-from logagent.sources.fake import FakeSource
+from logagent.models.log import LogQuery  # noqa: E402
+from logagent.sources.fake import FakeSource  # noqa: E402
 
 
 async def main() -> None:
